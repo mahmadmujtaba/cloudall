@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui};
 
@@ -42,14 +42,6 @@ impl Service {
             Service::GoogleDrive => "Google Drive",
             Service::OneDrive => "OneDrive",
             Service::ICloud => "iCloud Drive",
-        }
-    }
-
-    fn email(self) -> &'static str {
-        match self {
-            Service::GoogleDrive => "user@gmail.com",
-            Service::OneDrive => "user@outlook.com",
-            Service::ICloud => "user@icloud.com",
         }
     }
 
@@ -497,6 +489,34 @@ struct SearchHit {
     file: Option<(Endpoint, Vec<usize>, usize)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+struct DaemonRemote {
+    id: String,
+    kind: String,
+    display_name: String,
+    account: Option<String>,
+    connected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DaemonSnapshot {
+    status: String,
+    remotes: Vec<DaemonRemote>,
+}
+
+impl Default for DaemonSnapshot {
+    fn default() -> Self {
+        Self {
+            status: "daemon connecting...".to_owned(),
+            remotes: Vec::new(),
+        }
+    }
+}
+
+struct GoogleLoginWaiting {
+    result: Arc<Mutex<Option<Result<(), String>>>>,
+}
+
 pub struct CloudAllApp {
     nav: Nav,
     theme_idx: usize,
@@ -528,7 +548,9 @@ pub struct CloudAllApp {
     next_id: u64,
     search_rect: Option<egui::Rect>,
     api_url: String,
-    daemon_status: Arc<Mutex<String>>,
+    daemon_snapshot: Arc<Mutex<DaemonSnapshot>>,
+    google_login: Option<GoogleLoginWaiting>,
+    google_login_error: Option<String>,
 }
 
 impl CloudAllApp {
@@ -578,34 +600,23 @@ impl CloudAllApp {
         }
         ctx.set_zoom_factor(zoom_percent as f32 / 100.0);
 
-        let daemon_status = Arc::new(Mutex::new("daemon connecting...".to_owned()));
-        let status_for_thread = daemon_status.clone();
+        let daemon_snapshot = Arc::new(Mutex::new(DaemonSnapshot::default()));
+        let snapshot_for_thread = daemon_snapshot.clone();
         let url_for_thread = api_url.clone();
         let ctx_for_thread = ctx.clone();
         std::thread::Builder::new()
             .name("cloudall-api-poll".to_owned())
             .spawn(move || loop {
-                let status_url = format!("{url_for_thread}/api/v1/status");
-                let text = match ureq::get(&status_url).call() {
-                    Ok(response) => match response.into_string() {
-                        Ok(body) => match serde_json::from_str::<serde_json::Value>(&body) {
-                            Ok(value) => {
-                                let state = value["overall_state"].as_str().unwrap_or("unknown");
-                                let pairs = value["pairs_count"].as_u64().unwrap_or(0);
-                                let remotes = value["remotes_count"].as_u64().unwrap_or(0);
-                                format!("daemon {state} - {pairs} pairs - {remotes} remotes")
-                            }
-                            Err(_) => "daemon: invalid response".to_owned(),
-                        },
-                        Err(_) => "daemon: unreadable response".to_owned(),
-                    },
-                    Err(_) => "daemon offline".to_owned(),
-                };
-                if let Ok(mut guard) = status_for_thread.lock() {
-                    if *guard != text {
-                        *guard = text;
-                        ctx_for_thread.request_repaint();
+                let next = fetch_daemon_snapshot(&url_for_thread);
+                let mut changed = false;
+                if let Ok(mut guard) = snapshot_for_thread.lock() {
+                    if *guard != next {
+                        *guard = next;
+                        changed = true;
                     }
+                }
+                if changed {
+                    ctx_for_thread.request_repaint();
                 }
                 std::thread::sleep(Duration::from_secs(2));
             })
@@ -657,7 +668,9 @@ impl CloudAllApp {
             next_id: 100,
             search_rect: None,
             api_url,
-            daemon_status,
+            daemon_snapshot,
+            google_login: None,
+            google_login_error: None,
         }
     }
 
@@ -1228,6 +1241,12 @@ impl CloudAllApp {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
+        let snapshot = self
+            .daemon_snapshot
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let signing_in = self.google_login.is_some();
         egui::Panel::left("sidebar")
             .resizable(false)
             .exact_size(200.0)
@@ -1268,20 +1287,67 @@ impl CloudAllApp {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("+").clicked() {
-                            self.set_status("All mock provider accounts are connected");
+                            self.sign_in_with_google(ui.ctx());
                         }
                     });
                 });
                 ui.add_space(2.0);
-                for service in Service::ALL {
-                    let selected = self.right_service == service;
-                    if account_row(ui, service, selected) {
-                        self.right_service = service;
-                        self.active_pane = PaneSide::Right;
-                        self.nav = Nav::FileManager;
-                        self.set_status(format!("Viewing {}", service.label()));
+                if snapshot.remotes.is_empty() {
+                    ui.label(
+                        RichText::new("No accounts connected")
+                            .size(10.0)
+                            .color(palette().muted),
+                    );
+                    ui.add_space(4.0);
+                }
+                for remote in &snapshot.remotes {
+                    if daemon_remote_row(ui, remote) {
+                        if remote.kind == "gdrive" {
+                            if remote.connected {
+                                self.right_service = Service::GoogleDrive;
+                                self.active_pane = PaneSide::Right;
+                                self.nav = Nav::FileManager;
+                                self.set_status("Viewing Google Drive");
+                            } else {
+                                self.sign_in_with_google(ui.ctx());
+                            }
+                        } else {
+                            self.set_status(format!("{} account", remote.display_name));
+                        }
                     }
                     ui.add_space(4.0);
+                }
+                ui.add_space(2.0);
+                let google_label = if signing_in {
+                    "Waiting for Google sign-in..."
+                } else {
+                    "Sign in with Google"
+                };
+                let google_btn = egui::Button::new(
+                    RichText::new(google_label)
+                        .size(10.5)
+                        .color(palette().white),
+                )
+                .fill(palette().accent)
+                .stroke(Stroke::new(1.0, palette().accent_dark))
+                .corner_radius(6);
+                if !signing_in
+                    && ui
+                        .add_sized(egui::vec2(ui.available_width(), 24.0), google_btn)
+                        .clicked()
+                {
+                    self.sign_in_with_google(ui.ctx());
+                } else if signing_in {
+                    ui.add_sized(
+                        egui::vec2(ui.available_width(), 24.0),
+                        egui::Button::new(
+                            RichText::new(google_label)
+                                .size(10.5)
+                                .color(palette().muted),
+                        )
+                        .fill(palette().card_bg)
+                        .corner_radius(6),
+                    );
                 }
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -1327,9 +1393,9 @@ impl CloudAllApp {
             self.status_message.clone()
         };
         let daemon_status = self
-            .daemon_status
+            .daemon_snapshot
             .lock()
-            .map(|guard| guard.clone())
+            .map(|guard| guard.status.clone())
             .unwrap_or_else(|_| "daemon unknown".to_owned());
         let api_host = self.api_url.trim_start_matches("http://");
         let version = format!(
@@ -2872,12 +2938,209 @@ impl CloudAllApp {
             });
     }
 
+    fn sign_in_with_google(&mut self, ctx: &egui::Context) {
+        if self.google_login.is_some() {
+            self.set_status("Google sign-in is already in progress");
+            return;
+        }
+        match self.start_google_auth(ctx) {
+            Ok(waiting) => {
+                self.google_login = Some(waiting);
+                self.set_status("Waiting for Google sign-in in browser...");
+            }
+            Err(error) => {
+                self.google_login_error = Some(error.clone());
+                self.set_status(format!("Google sign-in failed: {error}"));
+                self.log_activity(
+                    ActivityKind::Warning,
+                    format!("Google sign-in failed: {error}"),
+                );
+            }
+        }
+    }
+
+    fn start_google_auth(&self, ctx: &egui::Context) -> Result<GoogleLoginWaiting, String> {
+        let api = self.api_url.clone();
+        let existing_gdrive = self.daemon_snapshot.lock().ok().and_then(|snapshot| {
+            snapshot
+                .remotes
+                .iter()
+                .find(|remote| remote.kind == "gdrive")
+                .map(|remote| remote.id.clone())
+        });
+        let (remote_id, created) = match existing_gdrive {
+            Some(id) => (id, false),
+            None => {
+                let response = api_post(
+                    &format!("{api}/api/v1/remotes"),
+                    &serde_json::json!({
+                        "kind": "gdrive",
+                        "display_name": "Google Drive"
+                    }),
+                )?;
+                let id = response["remote_id"]
+                    .as_str()
+                    .ok_or_else(|| "daemon did not return a remote id".to_owned())?
+                    .to_owned();
+                (id, true)
+            }
+        };
+        let started = match api_post(
+            &format!("{api}/api/v1/remotes/{remote_id}/auth/start"),
+            &serde_json::json!({}),
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                if created {
+                    let _ = api_delete(&format!("{api}/api/v1/remotes/{remote_id}"));
+                }
+                return Err(error);
+            }
+        };
+        let flow_id = started["flow_id"]
+            .as_str()
+            .ok_or_else(|| "daemon did not return an auth flow".to_owned())?
+            .to_owned();
+        let auth_url = started["auth_url"]
+            .as_str()
+            .ok_or_else(|| "daemon did not return a Google auth URL".to_owned())?
+            .to_owned();
+        if let Err(error) = webbrowser::open(&auth_url) {
+            if created {
+                let _ = api_delete(&format!("{api}/api/v1/remotes/{remote_id}"));
+            }
+            return Err(format!("could not open the default browser: {error}"));
+        }
+
+        let result: Arc<Mutex<Option<Result<(), String>>>> = Arc::new(Mutex::new(None));
+        let result_thread = result.clone();
+        let ctx_thread = ctx.clone();
+        let api_thread = api.clone();
+        let flow_thread = flow_id.clone();
+        std::thread::Builder::new()
+            .name("cloudall-gdrive-auth".to_owned())
+            .spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(300);
+                loop {
+                    if Instant::now() > deadline {
+                        if let Ok(mut guard) = result_thread.lock() {
+                            *guard = Some(Err("Google sign-in timed out".to_owned()));
+                        }
+                        ctx_thread.request_repaint();
+                        break;
+                    }
+                    if let Ok(value) = api_get(&format!("{api_thread}/api/v1/auth/{flow_thread}")) {
+                        match value["status"].as_str() {
+                            Some("completed") => {
+                                if let Ok(mut guard) = result_thread.lock() {
+                                    *guard = Some(Ok(()));
+                                }
+                                ctx_thread.request_repaint();
+                                break;
+                            }
+                            Some("failed") => {
+                                let error = value["error"]
+                                    .as_str()
+                                    .unwrap_or("Google sign-in failed")
+                                    .to_owned();
+                                if let Ok(mut guard) = result_thread.lock() {
+                                    *guard = Some(Err(error));
+                                }
+                                ctx_thread.request_repaint();
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            })
+            .ok();
+
+        Ok(GoogleLoginWaiting { result })
+    }
+
+    fn poll_google_login(&mut self, ctx: &egui::Context) {
+        let outcome = self.google_login.as_ref().and_then(|waiting| {
+            waiting
+                .result
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+        });
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.google_login = None;
+        match outcome {
+            Ok(()) => {
+                self.refresh_daemon_snapshot_now();
+                self.set_status("Google Drive connected");
+                self.log_activity(ActivityKind::Success, "Google Drive account connected");
+            }
+            Err(error) => {
+                self.google_login_error = Some(error.clone());
+                self.set_status(format!("Google Drive sign-in failed: {error}"));
+                self.log_activity(
+                    ActivityKind::Warning,
+                    format!("Google Drive sign-in failed: {error}"),
+                );
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn refresh_daemon_snapshot_now(&mut self) {
+        let next = fetch_daemon_snapshot(&self.api_url);
+        if let Ok(mut guard) = self.daemon_snapshot.lock() {
+            *guard = next;
+        }
+    }
+
+    fn google_login_error_dialog_ui(&mut self, ctx: &egui::Context) {
+        if self.google_login_error.is_none() {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        if let Some(message) = self.google_login_error.clone() {
+            egui::Window::new("Google sign-in")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(
+                        RichText::new("Could not sign in with Google")
+                            .size(11.5)
+                            .strong()
+                            .color(palette().text),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(message.as_str())
+                            .size(10.0)
+                            .color(palette().text),
+                    );
+                    ui.add_space(8.0);
+                    if ui.button("OK").clicked() {
+                        close = true;
+                    }
+                });
+        }
+        if close || !open {
+            self.google_login_error = None;
+        }
+    }
+
     fn dialogs_ui(&mut self, ctx: &egui::Context) {
+        self.poll_google_login(ctx);
+        self.google_login_error_dialog_ui(ctx);
         self.new_item_dialog_ui(ctx);
         self.new_job_dialog_ui(ctx);
         self.new_link_dialog_ui(ctx);
     }
-
     fn new_item_dialog_ui(&mut self, ctx: &egui::Context) {
         if self.new_item.is_none() {
             return;
@@ -4372,34 +4635,58 @@ fn nav_item(ui: &mut Ui, selected: bool, icon: &str, label: &str) -> bool {
     resp.clicked()
 }
 
-fn account_row(ui: &mut Ui, service: Service, selected: bool) -> bool {
+fn daemon_remote_row(ui: &mut Ui, remote: &DaemonRemote) -> bool {
+    let (letter, color) = match remote.kind.as_str() {
+        "gdrive" => ("G", palette().amber),
+        "onedrive" => ("O", palette().accent),
+        "s3" => ("S", palette().green),
+        "sftp" | "smb" | "webdav" | "ftp" => ("N", palette().purple),
+        _ => ("?", palette().muted),
+    };
     let frame = egui::Frame::new()
-        .fill(if selected {
-            palette().select_bg
-        } else {
-            Color32::TRANSPARENT
-        })
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(6, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                service_badge(ui, service, 22.0);
+                badge(ui, letter, color, palette().white, 22.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(
-                        RichText::new(service.label())
-                            .size(11.0)
-                            .color(palette().text),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(remote.display_name.as_str())
+                                .size(11.0)
+                                .color(palette().text),
+                        )
+                        .truncate(),
                     );
-                    ui.label(
-                        RichText::new(service.email())
-                            .size(9.0)
-                            .color(palette().muted),
+                    let subtitle = if remote.connected {
+                        remote
+                            .account
+                            .clone()
+                            .unwrap_or_else(|| "Connected".to_owned())
+                    } else if remote.kind == "gdrive" {
+                        "Not signed in".to_owned()
+                    } else {
+                        "Disconnected".to_owned()
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(subtitle).size(9.0).color(
+                            if remote.connected {
+                                palette().muted
+                            } else {
+                                palette().amber
+                            },
+                        ))
+                        .truncate(),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new("●").size(9.0).color(palette().green));
+                    ui.label(RichText::new("●").size(9.0).color(if remote.connected {
+                        palette().green
+                    } else {
+                        palette().amber
+                    }));
                 });
             });
         });
@@ -4408,6 +4695,84 @@ fn account_row(ui: &mut Ui, service: Service, selected: bool) -> bool {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
+}
+
+fn map_ureq_error(error: ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(code, response) => {
+            let body = response.into_string().unwrap_or_default();
+            let message = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|value| value["error"].as_str().map(str::to_owned))
+                .unwrap_or(body);
+            if message.is_empty() {
+                format!("daemon returned HTTP {code}")
+            } else {
+                format!("HTTP {code}: {message}")
+            }
+        }
+        ureq::Error::Transport(error) => error.to_string(),
+    }
+}
+
+fn api_get(url: &str) -> Result<serde_json::Value, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .build();
+    let response = agent.get(url).call().map_err(map_ureq_error)?;
+    let body = response.into_string().map_err(|error| error.to_string())?;
+    serde_json::from_str(&body).map_err(|error| format!("invalid daemon response: {error}"))
+}
+
+fn api_post(url: &str, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let payload = serde_json::to_string(body).map_err(|error| error.to_string())?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .build();
+    let response = agent
+        .post(url)
+        .set("content-type", "application/json")
+        .send_string(&payload)
+        .map_err(map_ureq_error)?;
+    let text = response.into_string().map_err(|error| error.to_string())?;
+    serde_json::from_str(&text).map_err(|error| format!("invalid daemon response: {error}"))
+}
+
+fn api_delete(url: &str) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .build();
+    agent.delete(url).call().map_err(map_ureq_error)?;
+    Ok(())
+}
+
+fn fetch_daemon_snapshot(api_url: &str) -> DaemonSnapshot {
+    let status = match api_get(&format!("{api_url}/api/v1/status")) {
+        Ok(value) => {
+            let state = value["overall_state"].as_str().unwrap_or("unknown");
+            let pairs = value["pairs_count"].as_u64().unwrap_or(0);
+            let remotes = value["remotes_count"].as_u64().unwrap_or(0);
+            format!("daemon {state} - {pairs} pairs - {remotes} remotes")
+        }
+        Err(_) => "daemon offline".to_owned(),
+    };
+    let remotes = api_get(&format!("{api_url}/api/v1/remotes"))
+        .ok()
+        .and_then(|value| value["items"].as_array().cloned())
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|item| DaemonRemote {
+                    id: item["remote_id"].as_str().unwrap_or_default().to_owned(),
+                    kind: item["kind"].as_str().unwrap_or_default().to_owned(),
+                    display_name: item["display_name"].as_str().unwrap_or_default().to_owned(),
+                    account: item["account"].as_str().map(str::to_owned),
+                    connected: item["connected"].as_bool().unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    DaemonSnapshot { status, remotes }
 }
 
 fn file_cell(ui: &mut Ui, name: &str, file_type: Option<FileType>, width: f32) {

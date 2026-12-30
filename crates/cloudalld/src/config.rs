@@ -18,6 +18,7 @@ pub struct Paths {
     pub pairs_dir: PathBuf,
     pub remotes_dir: PathBuf,
     pub trash_dir: PathBuf,
+    pub use_keyring: bool,
 }
 
 impl Paths {
@@ -32,7 +33,9 @@ impl Paths {
         let data_dir = env_path("XDG_DATA_HOME")
             .unwrap_or_else(|| home.join(".local/share"))
             .join("cloudall");
-        Self::from_dirs(config_dir, data_dir)
+        let mut paths = Self::from_dirs(config_dir, data_dir);
+        paths.use_keyring = true;
+        paths
     }
 
     pub fn from_root(root: impl Into<PathBuf>) -> Self {
@@ -44,6 +47,7 @@ impl Paths {
             pairs_dir: root.join("data/pairs"),
             remotes_dir: root.join("data/remotes"),
             trash_dir: root.join("data/trash"),
+            use_keyring: false,
         }
     }
 
@@ -55,6 +59,7 @@ impl Paths {
             remotes_dir: data_dir.join("remotes"),
             trash_dir: data_dir.join("trash"),
             data_dir,
+            use_keyring: false,
         }
     }
 

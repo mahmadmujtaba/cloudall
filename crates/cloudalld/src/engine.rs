@@ -6,11 +6,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use cloudall_core::hash::{sha256_bytes, sha256_file};
+use cloudall_core::hash::{md5_bytes, md5_file, sha256_bytes, sha256_file};
 use cloudall_core::merge::{decide, Decision, FileState};
 use cloudall_core::path::{conflict_copy_path, normalize_rel, remote_key};
 use cloudall_core::ConflictPolicy;
-use cloudall_providers::{CloudProvider, RemoteEntry};
+use cloudall_providers::{CloudProvider, HashStrategy, RemoteEntry};
 use serde::Serialize;
 
 use crate::config::{PairConfig, Paths};
@@ -46,12 +46,27 @@ fn modified_ms(meta: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+fn hash_file(path: &Path, strategy: HashStrategy) -> io::Result<String> {
+    match strategy {
+        HashStrategy::Md5 => md5_file(path),
+        _ => sha256_file(path),
+    }
+}
+
+fn hash_bytes(bytes: &[u8], strategy: HashStrategy) -> String {
+    match strategy {
+        HashStrategy::Md5 => md5_bytes(bytes),
+        _ => sha256_bytes(bytes),
+    }
+}
+
 fn scan_local_dir(
     root: &Path,
     dir: &Path,
     rel_prefix: &str,
     temp_suffix: &str,
     ignore_file: &str,
+    strategy: HashStrategy,
     out: &mut HashMap<String, LocalEntry>,
 ) -> io::Result<()> {
     if !dir.exists() {
@@ -72,9 +87,9 @@ fn scan_local_dir(
             format!("{rel_prefix}/{name}")
         };
         if meta.is_dir() {
-            scan_local_dir(root, &path, &rel, temp_suffix, ignore_file, out)?;
+            scan_local_dir(root, &path, &rel, temp_suffix, ignore_file, strategy, out)?;
         } else if meta.is_file() {
-            let hash = sha256_file(&path)?;
+            let hash = hash_file(&path, strategy)?;
             out.insert(
                 rel,
                 LocalEntry {
@@ -93,10 +108,11 @@ fn scan_local(
     root: &Path,
     temp_suffix: &str,
     ignore_file: &str,
+    strategy: HashStrategy,
 ) -> io::Result<HashMap<String, LocalEntry>> {
     fs::create_dir_all(root)?;
     let mut out = HashMap::new();
-    scan_local_dir(root, root, "", temp_suffix, ignore_file, &mut out)?;
+    scan_local_dir(root, root, "", temp_suffix, ignore_file, strategy, &mut out)?;
     Ok(out)
 }
 
@@ -153,7 +169,8 @@ pub async fn run_cycle(
     let db = PairDb::open(&paths.pair_db(&pair.id)).map_err(|error| error.to_string())?;
     let base = db.load_nodes().map_err(|error| error.to_string())?;
     let temp_suffix = ".cloudall-tmp";
-    let local = scan_local(&local_root, temp_suffix, &pair.ignore_file)
+    let strategy = provider.hash_strategy();
+    let local = scan_local(&local_root, temp_suffix, &pair.ignore_file, strategy)
         .map_err(|error| format!("local scan failed: {error}"))?;
 
     let remote_entries = provider
@@ -269,7 +286,7 @@ pub async fn run_cycle(
                         .unwrap_or_else(next_node_id),
                     rel_path: rel.clone(),
                     size: bytes.len() as u64,
-                    content_hash: Some(sha256_bytes(&bytes)),
+                    content_hash: Some(hash_bytes(&bytes, strategy)),
                     local_mtime: meta.as_ref().map(modified_ms),
                 };
                 let _ = remote_entry;

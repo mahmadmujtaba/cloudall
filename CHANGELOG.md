@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- In-app Google sign-in: sidebar **Sign in with Google** opens the default
+  browser for OAuth consent, completes the loopback callback, updates the
+  connected account list, and requires no REST interaction from the user.
+
+- Real Google Drive provider (`cloudall-providers::gdrive`): OAuth2 PKCE S256
+  authorization-code flow with loopback callback, encrypted/keyring token
+  storage (file fallback for portable homes), automatic token refresh, Drive
+  `about`/`files.list` scanning, resumable uploads, media downloads, folder
+  creation, trash-based deletes, and MD5 change detection.
+- Daemon Google Drive auth REST endpoints: `POST
+  /api/v1/remotes/{id}/auth/start`, `GET /api/v1/auth/{flow_id}`, and
+  `DELETE /api/v1/remotes/{id}/auth`; `gdrive` remotes now use the real
+  provider while other kinds remain on the mock provider.
+
 - Daemon REST API implemented in `cloudalld` with `axum` (replaces the
   planned JSON-RPC socket): `/health`, `/api/v1/status`, `/api/v1/remotes`,
   `/api/v1/pairs`, `/api/v1/sync/now`, `sync/pause`, `sync/resume`, and

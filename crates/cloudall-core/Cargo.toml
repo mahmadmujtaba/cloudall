@@ -10,3 +10,4 @@ repository.workspace = true
 serde.workspace = true
 sha2.workspace = true
 hex.workspace = true
+md5.workspace = true

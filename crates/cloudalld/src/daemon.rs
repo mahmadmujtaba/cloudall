@@ -1,11 +1,12 @@
 //! HTTP REST daemon service. Runs standalone (`cloudalld`) or embedded inside
 //! the desktop GUI process; clients talk to it over localhost HTTP.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -13,14 +14,23 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use cloudall_core::{ConflictPolicy, ProviderKind, SyncMode};
+use cloudall_providers::error::ErrorClass;
+use cloudall_providers::gdrive::{
+    build_auth_url, exchange_code_with_default_client, generate_pkce, GdriveProvider,
+};
 use cloudall_providers::mock::MockProvider;
-use serde::Deserialize;
+use cloudall_providers::{CloudProvider, ProviderError};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, Notify};
 
+use crate::auth::{
+    gdrive_options_from_remote, redirect_port, spawn_callback_server, CALLBACK_PATH,
+};
 use crate::config::{Config, PairConfig, Paths, RemoteConfig};
 use crate::db::{now_ms, ControlDb, PairDb};
 use crate::engine::{run_cycle, SyncSummary};
+use crate::secrets::{SecretGdriveTokenStore, SecretStore, SystemSecretStore};
 
 #[derive(Debug)]
 struct ApiError {
@@ -84,6 +94,17 @@ struct EventRecord {
     params: Value,
 }
 
+#[derive(Clone, Debug, Serialize)]
+struct AuthFlowState {
+    flow_id: String,
+    remote_id: String,
+    status: String,
+    auth_url: String,
+    redirect_uri: String,
+    error: Option<String>,
+    created_at_ms: i64,
+}
+
 pub struct DaemonState {
     paths: Paths,
     config: Mutex<Config>,
@@ -94,6 +115,8 @@ pub struct DaemonState {
     sync_lock: Mutex<()>,
     started_at_ms: i64,
     shutdown: Notify,
+    secrets: Arc<SystemSecretStore>,
+    auth_flows: Mutex<HashMap<String, AuthFlowState>>,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +179,10 @@ impl DaemonState {
         let config = Config::load_or_create(&paths.config_file)?;
         let db = ControlDb::open(&paths.state_db).map_err(io::Error::other)?;
         db.sync_config(&config).map_err(io::Error::other)?;
+        let secrets = Arc::new(
+            SystemSecretStore::open(&paths.data_dir, paths.use_keyring)
+                .map_err(|error| io::Error::other(error.to_string()))?,
+        );
         Ok(Arc::new(Self {
             paths,
             config: Mutex::new(config),
@@ -166,6 +193,8 @@ impl DaemonState {
             sync_lock: Mutex::new(()),
             started_at_ms: now_ms(),
             shutdown: Notify::new(),
+            secrets,
+            auth_flows: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -181,6 +210,27 @@ impl DaemonState {
         events.push_back(record);
         while events.len() > 512 {
             events.pop_front();
+        }
+    }
+
+    fn provider_for(&self, remote: &RemoteConfig) -> Result<Box<dyn CloudProvider>, ProviderError> {
+        match remote.kind {
+            ProviderKind::Gdrive => {
+                let options = gdrive_options_from_remote(remote);
+                let store = Arc::new(SecretGdriveTokenStore {
+                    secrets: self.secrets.clone(),
+                    key: remote.secret_ref.clone(),
+                });
+                let provider = GdriveProvider::new(options, store)?;
+                Ok(Box::new(provider))
+            }
+            _ => {
+                let provider = MockProvider::new(remote.kind, self.paths.remote_root(&remote.id))
+                    .map_err(|error| {
+                    ProviderError::new(ErrorClass::Local, error.to_string())
+                })?;
+                Ok(Box::new(provider))
+            }
         }
     }
 
@@ -250,20 +300,35 @@ impl DaemonState {
             )
             .await;
 
-            let provider = match MockProvider::new(remote.kind, self.paths.remote_root(&remote.id))
-            {
+            let provider = match self.provider_for(&remote) {
                 Ok(provider) => provider,
                 Err(error) => {
                     let message = format!("provider init failed: {error}");
+                    let state = if error.class == ErrorClass::AuthRequired {
+                        "auth_required"
+                    } else {
+                        "error"
+                    };
                     self.db
                         .lock()
                         .await
-                        .set_pair_status(&pair.id, "error", None, Some(&message))
+                        .set_pair_status(&pair.id, state, None, Some(&message))
                         .map_err(|error| ApiError::internal(error.to_string()))?;
+                    if error.class == ErrorClass::AuthRequired {
+                        self.record_event(
+                            "auth.required",
+                            json!({
+                                "pair_id": pair.id,
+                                "remote_id": remote.id,
+                                "kind": remote.kind.as_str()
+                            }),
+                        )
+                        .await;
+                    }
                     totals.errors += 1;
                     pair_results.push(json!({
                         "pair_id": pair.id,
-                        "state": "error",
+                        "state": state,
                         "error": message
                     }));
                     continue;
@@ -271,7 +336,7 @@ impl DaemonState {
             };
 
             let mut events = Vec::new();
-            let result = run_cycle(&self.paths, &pair, &provider, &mut |event| {
+            let result = run_cycle(&self.paths, &pair, provider.as_ref(), &mut |event| {
                 events.push(event);
             })
             .await;
@@ -391,6 +456,8 @@ async fn status(State(state): State<Arc<DaemonState>>) -> ApiResult<Json<Value>>
         .collect();
     let overall = if pause.all {
         "paused"
+    } else if pairs.iter().any(|pair| pair["state"] == "auth_required") {
+        "auth_required"
     } else if pairs
         .iter()
         .any(|pair| pair["state"] == "syncing" || pair["state"] == "scanning")
@@ -422,14 +489,20 @@ async fn list_remotes(State(state): State<Arc<DaemonState>>) -> ApiResult<Json<V
         .remotes
         .iter()
         .map(|remote| {
+            let is_gdrive = remote.kind == ProviderKind::Gdrive;
+            let connected = if is_gdrive {
+                state.secrets.has(&remote.secret_ref)
+            } else {
+                true
+            };
             json!({
                 "remote_id": remote.id,
                 "kind": remote.kind.as_str(),
                 "display_name": remote.display_name,
                 "account": remote.account,
                 "endpoint": remote.endpoint,
-                "connected": true,
-                "mock": true,
+                "connected": connected,
+                "mock": !is_gdrive,
             })
         })
         .collect();
@@ -514,7 +587,7 @@ async fn remove_remote(
         ));
     }
     if let Some(pos) = config.remotes.iter().position(|remote| remote.id == id) {
-        config.remotes.remove(pos);
+        let removed = config.remotes.remove(pos);
         config
             .save(&state.paths.config_file)
             .map_err(|error| ApiError::internal(error.to_string()))?;
@@ -525,6 +598,7 @@ async fn remove_remote(
             .remove_remote_row(&id)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         drop(config);
+        let _ = state.secrets.delete(&removed.secret_ref);
         state
             .record_event("remote.removed", json!({ "remote_id": id }))
             .await;
@@ -791,6 +865,173 @@ async fn shutdown(State(state): State<Arc<DaemonState>>) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
+async fn start_remote_auth(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let remote = state
+        .config
+        .lock()
+        .await
+        .remote(&id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found(format!("unknown remote: {id}")))?;
+    if remote.kind != ProviderKind::Gdrive {
+        return Err(ApiError::bad_request(
+            "OAuth is only implemented for gdrive remotes",
+        ));
+    }
+    let options = gdrive_options_from_remote(&remote);
+    if options.client_id.is_none() {
+        return Err(ApiError::bad_request(
+            "Google Drive client_id is not configured; set options.client_id or CLOUDALL_GDRIVE_CLIENT_ID",
+        ));
+    }
+    let port = redirect_port(&remote);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|error| {
+            ApiError::internal(format!("failed to bind OAuth callback port: {error}"))
+        })?;
+    let local = listener
+        .local_addr()
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let redirect_uri = format!("http://{local}{CALLBACK_PATH}");
+    let pkce = generate_pkce();
+    let auth_url = build_auth_url(&options, &redirect_uri, &pkce)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let flow_id = pkce.state.clone();
+    let flow = AuthFlowState {
+        flow_id: flow_id.clone(),
+        remote_id: remote.id.clone(),
+        status: "pending".to_owned(),
+        auth_url: auth_url.clone(),
+        redirect_uri: redirect_uri.clone(),
+        error: None,
+        created_at_ms: now_ms(),
+    };
+    state.auth_flows.lock().await.insert(flow_id.clone(), flow);
+
+    let (params_rx, shutdown_tx) = spawn_callback_server(listener);
+    let state_task = state.clone();
+    let flow_id_task = flow_id.clone();
+    let secret_ref = remote.secret_ref.clone();
+    let remote_id = remote.id.clone();
+    let redirect_uri_task = redirect_uri.clone();
+    tokio::spawn(async move {
+        let params_result = tokio::time::timeout(Duration::from_secs(300), params_rx).await;
+        let _ = shutdown_tx.send(());
+        let outcome: Result<(), String> = match params_result {
+            Err(_) => Err("authentication timed out".to_owned()),
+            Ok(Err(_)) => Err("callback channel closed".to_owned()),
+            Ok(Ok(params)) => {
+                if let Some(error) = params.get("error") {
+                    Err(format!("Google OAuth error: {error}"))
+                } else if params.get("state").map(String::as_str) != Some(pkce.state.as_str()) {
+                    Err("OAuth state mismatch".to_owned())
+                } else if let Some(code) = params.get("code") {
+                    match exchange_code_with_default_client(
+                        &options,
+                        &redirect_uri_task,
+                        code,
+                        &pkce.verifier,
+                    )
+                    .await
+                    {
+                        Ok(tokens) => serde_json::to_string(&tokens)
+                            .map_err(|error| error.to_string())
+                            .and_then(|raw| state_task.secrets.set(&secret_ref, &raw))
+                            .map_err(|error| format!("failed to store token: {error}")),
+                        Err(error) => Err(format!("token exchange failed: {error}")),
+                    }
+                } else {
+                    Err("OAuth callback missing code".to_owned())
+                }
+            }
+        };
+        {
+            let mut flows = state_task.auth_flows.lock().await;
+            if let Some(flow) = flows.get_mut(&flow_id_task) {
+                match &outcome {
+                    Ok(()) => {
+                        flow.status = "completed".to_owned();
+                        flow.error = None;
+                    }
+                    Err(error) => {
+                        flow.status = "failed".to_owned();
+                        flow.error = Some(error.clone());
+                    }
+                }
+            }
+        }
+        match outcome {
+            Ok(()) => {
+                state_task
+                    .record_event(
+                        "auth.completed",
+                        json!({"flow_id": flow_id_task, "remote_id": remote_id}),
+                    )
+                    .await;
+            }
+            Err(error) => {
+                state_task
+                    .record_event(
+                        "auth.failed",
+                        json!({
+                            "flow_id": flow_id_task,
+                            "remote_id": remote_id,
+                            "error": error
+                        }),
+                    )
+                    .await;
+            }
+        }
+    });
+
+    Ok(Json(json!({
+        "flow_id": flow_id,
+        "remote_id": remote.id,
+        "auth_url": auth_url,
+        "redirect_uri": redirect_uri,
+        "expires_at_ms": now_ms() + 300_000
+    })))
+}
+
+async fn auth_status(
+    State(state): State<Arc<DaemonState>>,
+    Path(flow_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let flow = state
+        .auth_flows
+        .lock()
+        .await
+        .get(&flow_id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found(format!("unknown auth flow: {flow_id}")))?;
+    Ok(Json(json!(flow)))
+}
+
+async fn remove_remote_auth(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let remote = state
+        .config
+        .lock()
+        .await
+        .remote(&id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found(format!("unknown remote: {id}")))?;
+    state
+        .secrets
+        .delete(&remote.secret_ref)
+        .map_err(ApiError::internal)?;
+    state
+        .record_event("auth.removed", json!({"remote_id": id}))
+        .await;
+    Ok(Json(json!({ "remote_id": id, "authenticated": false })))
+}
+
 fn format_mode(mode: SyncMode) -> &'static str {
     match mode {
         SyncMode::Bidirectional => "bidirectional",
@@ -815,6 +1056,9 @@ pub fn router(state: Arc<DaemonState>) -> Router {
         .route("/api/v1/status", get(status))
         .route("/api/v1/remotes", get(list_remotes).post(add_remote))
         .route("/api/v1/remotes/{id}", delete(remove_remote))
+        .route("/api/v1/remotes/{id}/auth/start", post(start_remote_auth))
+        .route("/api/v1/remotes/{id}/auth", delete(remove_remote_auth))
+        .route("/api/v1/auth/{flow_id}", get(auth_status))
         .route("/api/v1/pairs", get(list_pairs).post(add_pair))
         .route("/api/v1/pairs/{id}", delete(remove_pair))
         .route("/api/v1/sync/now", post(sync_now))

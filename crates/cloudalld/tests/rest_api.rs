@@ -52,10 +52,10 @@ fn rest_api_registers_pairs_and_syncs_over_http() {
 
     let remote = post(
         &format!("{base}/api/v1/remotes"),
-        json!({"kind": "gdrive", "display_name": "Mock Drive", "account": "user@example.com"}),
+        json!({"kind": "s3", "display_name": "Mock S3", "account": "user@example.com"}),
     );
     let remote_id = remote["remote_id"].as_str().unwrap().to_owned();
-    assert_eq!(remote["kind"], "gdrive");
+    assert_eq!(remote["kind"], "s3");
 
     let pair = post(
         &format!("{base}/api/v1/pairs"),
@@ -211,6 +211,80 @@ fn rest_api_registers_pairs_and_syncs_over_http() {
     assert!(local.join("paused.txt").exists());
 
     // Cleanup through the API.
+    ureq::delete(&format!("{base}/api/v1/pairs/{pair_id}"))
+        .call()
+        .unwrap();
+    ureq::delete(&format!("{base}/api/v1/remotes/{remote_id}"))
+        .call()
+        .unwrap();
+
+    drop(daemon);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gdrive_remote_reports_auth_required_and_starts_oauth() {
+    let root = temp_root("gdrive-auth");
+    let paths = Paths::from_root(&root);
+    let local = root.join("local");
+    fs::create_dir_all(&local).unwrap();
+
+    let daemon = RunningDaemon::spawn(paths.clone(), Some("127.0.0.1:0".to_owned())).unwrap();
+    let base = daemon.base_url.clone();
+
+    let remote = post(
+        &format!("{base}/api/v1/remotes"),
+        json!({
+            "kind": "gdrive",
+            "display_name": "Google Drive",
+            "options": {"client_id": "test-client", "client_secret": "test-secret"}
+        }),
+    );
+    let remote_id = remote["remote_id"].as_str().unwrap().to_owned();
+
+    let remotes: Value = ureq::get(&format!("{base}/api/v1/remotes"))
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(remotes["items"][0]["connected"], false);
+    assert_eq!(remotes["items"][0]["mock"], false);
+
+    let pair = post(
+        &format!("{base}/api/v1/pairs"),
+        json!({
+            "remote": remote_id,
+            "remote_root": "/CloudAll",
+            "local_root": local.to_string_lossy(),
+        }),
+    );
+    let pair_id = pair["pair_id"].as_str().unwrap().to_owned();
+
+    let sync = post(
+        &format!("{base}/api/v1/sync/now"),
+        json!({"pair_id": pair_id}),
+    );
+    assert_eq!(sync["pairs"][0]["state"], "auth_required");
+    assert!(sync["errors"].as_u64().unwrap() >= 1);
+
+    let started = post(
+        &format!("{base}/api/v1/remotes/{remote_id}/auth/start"),
+        json!({}),
+    );
+    let flow_id = started["flow_id"].as_str().unwrap().to_owned();
+    let auth_url = started["auth_url"].as_str().unwrap();
+    assert!(auth_url.contains("client_id=test-client"));
+    assert!(auth_url.contains("code_challenge_method=S256"));
+    assert!(auth_url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"));
+
+    let flow: Value = ureq::get(&format!("{base}/api/v1/auth/{flow_id}"))
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(flow["status"], "pending");
+    assert_eq!(flow["remote_id"], remote_id);
+
     ureq::delete(&format!("{base}/api/v1/pairs/{pair_id}"))
         .call()
         .unwrap();
