@@ -29,6 +29,9 @@ ui/lazarus/            # Lazarus / Free Pascal GUI
 proto/                 # versioned JSON-RPC schema for local IPC
 tests/                 # shared fixtures and fault-injection scenarios
 docs/                  # specification and design documents
+scripts/               # build/packaging helper scripts (driven by VERSION)
+packaging/             # OS integration assets (systemd user unit)
+.github/workflows/     # CI and release automation
 VERSION                # current semantic version (source of truth for releases)
 CHANGELOG.md           # release history (Keep a Changelog)
 ```
@@ -62,6 +65,24 @@ CloudAll follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 The current version is recorded in [`VERSION`](VERSION), the workspace `Cargo.toml`,
 and each release entry in [`CHANGELOG.md`](CHANGELOG.md). All components (daemon, CLI,
 GUI) share one product version; the IPC `protocol_version` is versioned separately.
+
+## Packaging & Releases
+
+Release binaries are built with `cargo build --workspace --release --locked`, then
+packaged by scripts that read the version from `VERSION`:
+
+| Script | Output | Requires |
+| :--- | :--- | :--- |
+| `scripts/build-deb.sh` | `dist/cloudall_<version>_<arch>.deb` | `dpkg-deb` |
+| `scripts/build-rpm.sh` | `dist/cloudall-<version>-<release>.<arch>.rpm` | `rpmbuild` |
+| `scripts/build-macos.sh` | `dist/cloudall-<version>-macos-<arch>.tar.gz` (+ `.dmg` on macOS) | `tar`, `hdiutil` (optional) |
+| `scripts/build-windows.ps1` | `dist/cloudall-<version>-windows-<arch>.zip` | PowerShell |
+
+Every merge to `master` triggers `.github/workflows/release.yml`. If the version in
+`VERSION` has no release yet, the workflow creates the matching `vX.Y.Z` tag and
+publishes all platform packages to GitHub Releases with notes taken from
+`CHANGELOG.md`; otherwise it skips publishing. To cut a release, bump `VERSION` and
+add a `CHANGELOG.md` section in the PR.
 
 ## License
 

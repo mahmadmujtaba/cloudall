@@ -34,6 +34,14 @@ Initial scaffold release. No syncing behavior is implemented yet.
 - Lazarus / Free Pascal GUI scaffold (`ui/lazarus/`).
 - Shared test directories for fixtures and fault-injection scenarios (`tests/`).
 - Project README, version file, and this changelog.
+- CI workflow (`.github/workflows/ci.yml`) running on pull requests and pushes to
+  `master`: formatting, clippy, schema/version checks, and cross-OS build/tests.
+- Release workflow (`.github/workflows/release.yml`) that creates a `vX.Y.Z` tag
+  from `VERSION` on merge to `master` and publishes platform packages to GitHub
+  Releases.
+- Packaging scripts (`scripts/`) for `.deb` (dpkg-deb), `.rpm` (rpmbuild),
+  macOS `.tar.gz`/`.dmg`, and Windows `.zip`, all driven by `VERSION`.
+- systemd user unit for the daemon (`packaging/systemd/cloudalld.service`).
 
 [Unreleased]: https://github.com/mahmadmujtaba/cloudall/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/mahmadmujtaba/cloudall/releases/tag/v0.1.0

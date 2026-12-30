@@ -1,0 +1,12 @@
+[Unit]
+Description=CloudAll synchronization daemon
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/cloudalld
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
