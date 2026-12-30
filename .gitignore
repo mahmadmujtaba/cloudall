@@ -5,13 +5,6 @@
 # Packaging output
 /dist/
 
-# Lazarus / Free Pascal build artifacts
-ui/lazarus/lib/
-ui/lazarus/backup/
-*.ppu
-*.o
-*.compiled
-
 # Editors / OS
 *.swp
 *.swo

@@ -9,11 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Lazarus GUI first slice: `cloudallipcclient` (Unix socket transport, `initialize`
-  handshake, periodic `status.get`, push-event queue, reconnect backoff),
-  `cloudallstatusmodel` view model, main window with tray icon (close hides to
-  tray), and `cloudall.lpi` project file. Windows named-pipe transport is still
-  pending.
+- `cloudall-gui` crate: an `egui`/`eframe` desktop dashboard demo with overview
+  statistics, folder-pair cards with simulated sync progress and throughput,
+  a Conflict Center with mock resolution actions, an activity log, and settings
+  controls.
+
+### Changed
+
+- Replaced the earlier desktop GUI approach with the Rust `egui`/`eframe` GUI.
 
 ## [0.1.0] - 2026-12-30
 
@@ -35,7 +38,6 @@ Initial scaffold release. No syncing behavior is implemented yet.
   - `cloudalld` — daemon binary scaffold.
   - `cloudall` — CLI binary scaffold.
 - Versioned IPC contract skeleton (`proto/rpc-v1.schema.json`).
-- Lazarus / Free Pascal GUI scaffold (`ui/lazarus/`).
 - Shared test directories for fixtures and fault-injection scenarios (`tests/`).
 - Project README, version file, and this changelog.
 - CI workflow (`.github/workflows/ci.yml`) running on pull requests and pushes to

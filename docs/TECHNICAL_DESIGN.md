@@ -3,7 +3,7 @@
 **Companion to:** `cloudall_full_specification.md`
 **Document Version:** 1.0
 **Status:** Draft for implementation
-**Audience:** Rust daemon engineers, Lazarus GUI engineers, QA / release engineering
+**Audience:** Rust daemon and GUI engineers, QA / release engineering
 
 ---
 
@@ -60,7 +60,7 @@ implemented.
 
 ```mermaid
 graph TD
-    GUI["CloudAll GUI - Lazarus / Free Pascal"]
+    GUI["CloudAll GUI - Rust egui / eframe"]
     CLI["cloudall CLI - Rust"]
     IPC["Local IPC - Unix socket or Named pipe - NDJSON JSON-RPC 2.0"]
     D["cloudalld - Rust daemon"]
@@ -84,8 +84,8 @@ Rules:
 
 1. **Only `cloudalld` talks to the network, the keyring, and the sync databases.** GUI and CLI
    are stateless clients that can exit at any time.
-2. **GUI never blocks on I/O.** One dedicated reader thread per client; all UI mutation happens on
-   the main thread through `TThread.Queue`.
+2. **GUI never blocks on I/O.** A dedicated worker thread per client owns socket I/O; the
+   egui main thread only consumes a synchronised snapshot and wakes via `request_repaint()`.
 3. **Crash isolation.** The GUI is not in the data path. A GUI crash cannot corrupt a transfer.
 4. **No relay.** Data goes device → provider endpoint directly.
 
@@ -170,13 +170,8 @@ cloudall/
 │   │   ├── auth/                   # OAuth2 PKCE loopback, token refresh, device flows
 │   │   ├── schedule/               # rate buckets, quiet hours, metered detection
 │   │   └── diagnostics/            # logs ring buffer, redaction, export
-│   └── cloudall/                   # CLI: arg parsing, client, JSON output, hooks, exit codes
-├── ui/
-│   └── lazarus/
-│       ├── cloudall.lpi / .lpr     # project, main program
-│       ├── src/ipc/                # client thread, NDJSON parser, event queue
-│       ├── src/forms/              # tray, main, wizard, conflicts, settings, logs
-│       └── src/model/              # view models, conflict list, progress coalescer
+│   ├── cloudall/                   # CLI: arg parsing, client, JSON output, hooks, exit codes
+│   └── cloudall-gui/               # egui/eframe GUI: app state, IPC worker, views, tray
 ├── proto/
 │   ├── rpc-v1.schema.json          # JSON Schema for every method/event
 │   └── ipc-examples/               # golden request/response fixtures
@@ -1134,70 +1129,81 @@ never corrupt state; `pre_sync` with `fail = "abort"` skips the cycle and record
 
 ---
 
-## 10. GUI Architecture (Lazarus / Free Pascal)
+## 10. GUI Architecture (Rust / egui / eframe)
 
-### 10.1 Threading model
+The desktop GUI is a Rust crate (`crates/cloudall-gui`) built on `egui`/`eframe` and
+rendered natively (no browser engine). It remains a thin client: all networking and state
+live in `cloudalld`, and the GUI can exit at any time without interrupting syncing.
+
+### 10.1 Threading and update model
 
 ```mermaid
 sequenceDiagram
-    participant T as Main thread (LCL)
-    participant R as IPC reader TThread
+    participant U as egui main thread
+    participant W as IPC worker thread
     participant D as cloudalld
-    T->>R: Start (socket path / pipe name)
-    R->>D: connect + initialize + status.get
+    U->>W: start with socket path / pipe name
+    W->>D: connect + initialize + status.get
     loop read NDJSON frames
-        D-->>R: push event or response
-        R->>R: parse, validate, append to queue
-        R->>T: TThread.Queue(main thread)
-        T->>T: apply coalesced update
+        D-->>W: push event or response
+        W->>W: parse, validate, coalesce into shared state
+        W->>U: shared snapshot updated + request_repaint()
     end
-    T->>R: Send command (queued), await response via event
+    U->>W: enqueue command (mpsc), await response event
 ```
 
-Rules enforced by code review and lint:
+Rules enforced by code review and tests:
 
-1. **No network or file I/O on the main thread.** All IPC in `TCloudAllIpcThread`.
-2. **Reader thread never touches LCL objects.** It only parses JSON, updates a lock-protected
-   event queue, and calls `TThread.Queue`.
-3. **Coalescing.** `progress.tick` updates a thread-safe map keyed by `transfer_id`; a 100 ms
-   timer on the main thread drains the map into the UI (effective 4–10 Hz). `item.synced`
-   increments counters immediately; `conflict.detected`, `auth.required`, `delete.hold`, and
-   `keyring.state` raise non-coalesced prompts.
-4. **Reconnect.** On `EOF`/socket error, the reader thread backs off (1 s → 30 s, jitter) and
+1. **No blocking I/O on the main thread.** The egui/eframe event loop never blocks: the
+   IPC worker runs on its own std thread (blocking socket reads) and communicates via an
+   `Arc<Mutex<SharedState>>` snapshot plus an `mpsc` command channel.
+2. **Worker never touches egui UI state.** It only parses JSON, updates the shared
+   snapshot/event queue, and calls `egui::Context::request_repaint()` (a thread-safe
+   handle) to wake the render loop.
+3. **Coalescing.** `progress.tick` is stored per transfer id in a map and drained by the
+   UI at its own frame rate; repaints are throttled with `request_repaint_after(100 ms)`
+   (≤ 10 Hz) while syncing. `item.synced` increments counters; `conflict.detected`,
+   `auth.required`, `delete.hold`, and `keyring.state` surface as non-coalesced prompts.
+4. **Reconnect.** On EOF/socket error the worker backs off (1 s → 30 s, jitter) and
    reconnects, re-issuing `initialize` + `status.get` + `conflicts.list` before resuming
-   updates. The GUI remains usable and shows `Reconnecting…`.
-5. **Shutdown.** Closing the GUI closes the socket only. The daemon keeps syncing. A separate
-   “Quit CloudAll (stop syncing)” action calls `shutdown` and requires confirmation.
-6. **Request timeouts.** Every command has a 15 s timeout (30 s for `auth.start`); UI shows a
-   retry affordance rather than freezing.
+   updates. The UI stays responsive and shows `Reconnecting...`.
+5. **Shutdown.** Closing the GUI closes the socket only; the daemon keeps syncing. A
+   separate "Quit CloudAll (stop syncing)" action calls `shutdown` and confirms first.
+6. **Request timeouts.** Every command has a 15 s timeout (30 s for `auth.start`); the UI
+   offers retry instead of freezing.
 
-### 10.2 Forms and components
+### 10.2 Modules and views
 
-| Unit | Purpose | Key behaviors |
+| Module | Purpose | Key behaviors |
 | :--- | :--- | :--- |
-| `uTray` | `TTrayIcon`, menu | Status glyph (idle/syncing/paused/error/auth), pause 1 h / 24 h / until reboot, open main, conflict count badge, quit |
-| `uMainForm` | Pair list + live status | Per-pair state, pending counts, throughput, last sync, quick actions |
-| `uSetupWizard` | Onboarding | Pick provider → auth (opens browser, shows `auth.start` URL, waits for event) → pick local folder → remote root → mode → first sync |
-| `uConflictCenter` | Conflicts | List with path, kind, dates, sizes; preview local/remote/staging; Keep Local / Keep Remote / Keep Both / Dismiss; batch select; Undo; shows conflict copies |
-| `uSettings` | Config | Bandwidth caps, schedules, poll interval, log level, telemetry toggle, mass-delete thresholds, ignore file editor |
-| `uLogs` | Diagnostics | Tails `logs.tail`, filter level/category/pair, export redacted bundle, copy diagnostics |
-| `uAuthPrompt` | Auth / keyring | Keyring locked → unlock guidance + Retry; `auth.required` → reauth button |
-| `uDeleteHold` | Guardrail | Shows planned deletes, approve/cancel with explicit confirmation |
+| `main.rs` / `app.rs` | eframe entry + app state | Window options, top bar, side navigation, panel routing, demo data |
+| `ipc/` | IPC worker + JSON-RPC client | Unix socket / named pipe, `initialize`, NDJSON framing, reconnect, event queue |
+| `ipc::coalesce` | progress coalescer | Per-transfer latest state, 4–10 Hz UI drain |
+| `views::tray` | Status icon + menu | Status glyph (idle/syncing/paused/error/auth), pause 1 h / 24 h / until reboot, open main, conflict count badge, quit |
+| `views::overview` | Pair list + live status | Per-pair state, pending counts, throughput, last sync, quick actions |
+| `views::wizard` | Onboarding | Pick provider → auth (opens browser, shows `auth.start` URL, waits for event) → pick local folder → remote root → mode → first sync |
+| `views::conflicts` | Conflict Center | List with path, kind, dates, sizes; preview local/remote/staging; Keep Local / Keep Remote / Keep Both / Dismiss; batch select; Undo; conflict copies |
+| `views::settings` | Config | Bandwidth caps, schedules, poll interval, log level, telemetry toggle, mass-delete thresholds, ignore file editor |
+| `views::logs` | Diagnostics | Tails `logs.tail`, filter level/category/pair, export redacted bundle, copy diagnostics |
+| `views::auth_prompt` | Auth / keyring | Keyring locked → unlock guidance + Retry; `auth.required` → reauth button |
+| `views::delete_hold` | Guardrail | Shows planned deletes, approve/cancel with explicit confirmation |
 
-State is stored in small view models (`TSyncStatusVM`, `TConflictVM`) so forms are dumb
-renderers and unit tests can exercise the models without LCL.
+State is held in plain Rust view models (`SyncStatus`, `ConflictItem`, `TransferProgress`)
+so rendering code stays declarative and unit tests can exercise the models without
+spawning a window.
 
 ### 10.3 Platform integration
 
-- **Linux:** AppIndicator/`TTrayIcon`; autostart via `~/.config/autostart/cloudall.desktop`;
-  daemon as `systemd --user` unit.
+- **Linux:** StatusNotifierItem/AppIndicator via a tray-icon integration (`tray-icon` /
+  `ksni`); autostart via `~/.config/autostart/cloudall.desktop`; daemon as
+  `systemd --user` unit.
 - **macOS:** menu bar extra; `launchd` agent plist; app bundle signed/notarized; dock icon
   hidden when tray-only.
 - **Windows:** notification-area icon; HKCU Run entry or Task Scheduler task at logon;
   per-user SID pipe; DPI-aware manifest; no elevation of the daemon.
 
-Lazarus build targets are produced in CI with `lazbuild` per platform; FPC must be pinned by
-version in the toolchain manifest so GUI and daemon releases can be paired.
+The GUI is built with Cargo in CI on every target platform alongside the daemon and CLI;
+eframe/egui and the tray integration are pinned in `Cargo.lock`.
 
 ---
 
@@ -1268,7 +1274,7 @@ stateDiagram-v2
 
 - `locked`/`unavailable` set the daemon state `keyring_locked`; remotes that need secrets show
   `auth_required`; pairs are **paused**, not errored, and queued intents remain in the outbox.
-- The Lazarus tray shows an unlock affordance and retries via `keyring.retry` (an IPC command
+- The tray UI shows an unlock affordance and retries via `keyring.retry` (an IPC command
   that re-probes the backend without re-entering credentials when the store is merely locked).
 - No secret is ever cached to disk, including in the SQLite databases. `events` and logs are
   redacted before insertion.
@@ -1410,7 +1416,7 @@ manifest with hashes.
 | Fault injection | injected failures at every boundary | `FaultInjector` wrapper + crash points | matrix in §14.3 |
 | Fault-injected crash recovery | kill/restart at crash points, assert convergence and no loss | process harness | every crash point converges |
 | IPC contract | schema validation + golden fixtures | `proto/ipc-examples`, JSON Schema | daemon and GUI test harness both validate |
-| GUI unit | view models, coalescer, NDJSON parser, reconnect logic | FPCUnit (non-LCL units) | parse/coalesce/reconnect tests |
+| GUI unit | view models, coalescer, NDJSON parser, reconnect logic | `cargo test -p cloudall-gui` | parse/coalesce/reconnect tests |
 | Soak | 10k+ files churn over hours | CI nightly | no divergence, memory bounded, no stuck outbox |
 
 ### 14.2 Core scenario suite
@@ -1471,7 +1477,8 @@ runs convergence assertions.
 - Provider conformance suites across emulators (containerized).
 - Crash-point suite (subset on PRs, full on nightly).
 - IPC schema drift check.
-- Lazarus build (`lazbuild`) + FPCUnit tests per host OS on PRs touching `ui/`.
+- GUI build and unit tests (`cargo test -p cloudall-gui`) on PRs touching
+  `crates/cloudall-gui/`.
 - 10k-file soak on nightly with published metrics; memory growth budget 0 % over baseline.
 
 ---
@@ -1547,7 +1554,7 @@ strip = "symbols"
 | D5 | Gitignore-style ignore file, tracked files are only untracked (never deleted) when ignored | Safe, predictable behavior; matches user expectations |
 | D6 | `rustls` everywhere, no OpenSSL | Cross-distro reliability and simpler FIPS/custom-CA story |
 | D7 | Hand-rolled GDrive/Graph REST clients | Small surface, fewer breaking dependency updates, explicit rate-limit control |
-| D8 | NDJSON JSON-RPC 2.0 over socket/pipe | Language-agnostic for Lazarus, trivially testable with `nc`/scripts, versioned handshake |
+| D8 | NDJSON JSON-RPC 2.0 over socket/pipe | Language-agnostic for GUI/CLI clients, trivially testable with `nc`/scripts, versioned handshake |
 | D9 | Keyring-only secrets, never disk fallback | Product security requirement; lock state is a first-class daemon state |
 
 ### 16.2 Risks
@@ -1559,7 +1566,7 @@ strip = "symbols"
 | SMB crate maturity | Feature gaps (Kerberos, encryption) | Evaluate `smb-rs` vs FFI early in M3; capability-gate; document unsupported combinations |
 | SQLite corruption on power loss | Pair state loss | `synchronous=NORMAL` with WAL is safe against process crash; `PRAGMA quick_check` at boot; per-pair rebuild from full scan (local+remote) as recovery path |
 | Mass-delete false positives | Blocked sync | Conservative defaults with clear UI; local-root-missing protection |
-| Lazarus toolchain drift | GUI build failures | Pin FPC/Lazarus version, containerized `lazbuild` in CI |
+| egui/eframe API churn | GUI build failures | Pin eframe version in `Cargo.lock`, update deliberately, `cargo check --workspace` in CI |
 | Path/case semantics across platforms | Duplicate or lost files | Normalization layer, case-collision conflicts, extensive cross-platform scenario tests |
 
 ### 16.3 Open questions (to resolve during M1/M2)
@@ -1573,8 +1580,9 @@ strip = "symbols"
    trade-off, `drive` as an opt-in for “adopt existing Drive”.
 4. **Windows daemon model:** per-user session process (chosen) vs Windows service with
    service-account keyring. Keyring access favors per-user; confirm with a prototype in M1.
-5. **`SHFileOperation`/`IFileOperation` reachability from Free Pascal** for trash: use a tiny
-   Rust helper exposed over IPC (`trash.put`) instead of GUI FFI.
+5. **Trash handling on Windows:** use a Rust helper (`trash` crate or Windows
+   `IFileOperation` via the `windows` crate) exposed over IPC (`trash.put`) rather than
+   duplicating platform FFI in the GUI.
 6. **Conflict copy upload:** always upload the conflict copy (chosen, keeps both sides
    identical) vs local-only. Chosen behavior increases storage but is predictable.
 

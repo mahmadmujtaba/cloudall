@@ -7,7 +7,7 @@ A cross-platform bidirectional cloud and network storage synchronization engine.
 - **`cloudalld`** — headless Rust sync daemon (networking, provider adapters, watchers,
   3-way merge, SQLite WAL state, resumable transfers, keyring, IPC server).
 - **`cloudall`** — Rust CLI over the same local IPC channel.
-- **`CloudAll`** — Lazarus / Free Pascal tray and settings GUI (thin client over IPC).
+- **`cloudall-gui`** — Rust `egui`/`eframe` desktop dashboard (demo; thin client over IPC).
 
 Supported backends: Google Drive, OneDrive / Microsoft 365, S3-compatible, SFTP/SSH,
 SMB/Samba, WebDAV, FTP/FTPS.
@@ -25,7 +25,7 @@ crates/
   cloudall-providers/  # CloudProvider trait + adapter stubs (gdrive, onedrive, s3, ...)
   cloudalld/           # daemon binary
   cloudall/            # CLI binary
-ui/lazarus/            # Lazarus / Free Pascal GUI
+  cloudall-gui/        # egui / eframe desktop GUI (demo)
 proto/                 # versioned JSON-RPC schema for local IPC
 tests/                 # shared fixtures and fault-injection scenarios
 docs/                  # specification and design documents
@@ -41,16 +41,16 @@ CHANGELOG.md           # release history (Keep a Changelog)
 ```sh
 cargo build --workspace
 cargo test --workspace
+cargo run -p cloudall-gui      # run the GUI demo
 ```
 
-Requires Rust (stable). The GUI requires Lazarus / Free Pascal with LCL; see
-`ui/lazarus/README.md`.
+Requires Rust (stable) only; the GUI is pure Rust (`egui`/`eframe`).
 
 ## Status
 
 Early scaffolding — see §7 of the specification for the feature tracker and §8 for
-milestones. Everything in `crates/*/src` is a structural skeleton; behavior lands per
-milestone.
+milestones. The GUI is currently an `egui`/`eframe` demo dashboard with simulated
+data; daemon IPC wiring and real sync behavior land per milestone.
 
 ## Versioning
 

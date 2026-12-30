@@ -8,7 +8,7 @@
 | **Document Version** | 1.0 |
 | **Date** | December 30, 2026 |
 | **Core Daemon / CLI** | `cloudalld` / `cloudall` (Rust) |
-| **Desktop Frontend** | `CloudAll` (Lazarus / Free Pascal native client over local IPC) |
+| **Desktop Frontend** | `cloudall-gui` (Rust native `egui`/`eframe` client over local IPC) |
 | **Target Platforms** | Linux (`x86_64`, `ARM64`), macOS (`arm64`, `x86_64`), Windows (`x86_64` Win 10/11) |
 
 ---
@@ -21,7 +21,7 @@ It solves two specific gaps:
 1. **Linux-Gap Commercial Clouds:** Targets major cloud providers that **do not** ship an official native Linux desktop sync client—primarily **Google Drive** (Personal & Shared Drives) and **OneDrive / Microsoft 365** (Personal, Business, SharePoint), with **iCloud Drive** tracked for feasibility. Providers with official native Linux desktop clients (such as Dropbox) are intentionally **excluded**.
 2. **Open & LAN Storage Protocols:** Treats self-hosted, open, and local-network storage as first-class citizens alongside commercial clouds: **S3-Compatible**, **SFTP / SSH**, **SMB / Samba**, **WebDAV** (Nextcloud/ownCloud), and **FTP / FTPS**.
 
-To keep memory and CPU footprint minimal while maintaining crash isolation and zero browser-engine bloat, CloudAll separates a headless **Rust sync daemon (`cloudalld`)** from a native **Lazarus / Free Pascal tray & settings GUI** communicating over versioned local IPC.
+To keep memory and CPU footprint minimal while maintaining crash isolation and zero browser-engine bloat, CloudAll separates a headless **Rust sync daemon (`cloudalld`)** from a native **Rust `egui`/`eframe` tray & settings GUI** communicating over versioned local IPC.
 
 ---
 
@@ -30,7 +30,7 @@ To keep memory and CPU footprint minimal while maintaining crash isolation and z
 ### 2.1 Component Separation
 * **`cloudalld` (Rust Daemon):** Owns all networking (`tokio`), provider adapters, OS filesystem watchers, 3-way merge reconciliation, SQLite (WAL) base-state databases, resumable transfers, rate limiting, OS keyring access, and the IPC server. Target idle RSS: ~15–40 MB depending on queue size.
 * **`cloudall` (Rust CLI):** Scriptable command-line client talking to `cloudalld` over the same IPC channel. Supports JSON output, exit codes, pre/post-sync hooks, and automation.
-* **`CloudAll` (Lazarus / Free Pascal GUI):** Thin native desktop client (`TTrayIcon`, Win32 / Cocoa / GTK / Qt widgets) for account onboarding, folder-pair mappings, conflict resolution, bandwidth schedules, and diagnostics. Can be closed completely without interrupting background syncing.
+* **`cloudall-gui` (Rust `egui`/`eframe` GUI):** Thin native desktop client rendered with `egui`/`eframe` (no browser engine) for account onboarding, folder-pair mappings, conflict resolution, bandwidth schedules, and diagnostics. Can be closed completely without interrupting background syncing.
 
 ### 2.2 Local IPC Contract
 * **Transport:**
@@ -41,7 +41,7 @@ To keep memory and CPU footprint minimal while maintaining crash isolation and z
   * *Commands (GUI/CLI → `cloudalld`):* `auth.start`, `remote.add`, `sync.pause`, `sync.resume`, `conflict.resolve`, `config.set`.
   * *Queries (GUI/CLI → `cloudalld`):* `status.get`, `remotes.list`, `conflicts.list`, `logs.tail`.
   * *Push Events (`cloudalld` → GUI):* `progress.tick`, `item.synced`, `conflict.detected`, `auth.required`, `rate_limited`.
-* **Lazarus Threading Rule:** Read the IPC socket on a dedicated `TThread` and marshal updates to the main UI thread via `Queue()` / `Synchronize()`, coalescing high-frequency `progress.tick` events to ~4–10 Hz.
+* **GUI Threading Rule:** Run the blocking IPC reader on a dedicated worker thread, publish updates through a synchronised status snapshot, and wake the egui render loop via `Context::request_repaint()`, coalescing high-frequency `progress.tick` events to ~4–10 Hz.
 
 ### 2.3 Suggested Repository Layout
 ```text
@@ -51,9 +51,8 @@ cloudall/
 │   ├── cloudall-core/      # 3-way merge, SQLite WAL, conflict rules, crypto overlay
 │   ├── cloudall-providers/ # gdrive, onedrive/m365, s3, sftp, smb, webdav, ftp
 │   ├── cloudalld/          # headless daemon, IPC server, keyring, OS watchers
-│   └── cloudall/           # CLI client
-├── ui/
-│   └── lazarus/            # .lpi/.lpr, TTrayIcon, IPC client thread, forms
+│   ├── cloudall/           # CLI client
+│   └── cloudall-gui/       # egui/eframe GUI (app state, IPC worker, views, tray)
 ├── proto/
 │   └── rpc-v1.schema.json
 └── docs/
@@ -103,7 +102,7 @@ The unified `CloudProvider` trait separates **delta/change-stream backends** fro
   * Linux: `Secret Service` / D-Bus (GNOME Keyring / KWallet)
   * macOS: Keychain
   * Windows: Credential Manager (DPAPI)
-* **Keyring Lock Recovery:** If `cloudalld` autostarts before the desktop session unlocks the keyring, it enters a graceful `locked/needs_auth_unlock` state and notifies the Lazarus tray instead of failing silently.
+* **Keyring Lock Recovery:** If `cloudalld` autostarts before the desktop session unlocks the keyring, it enters a graceful `locked/needs_auth_unlock` state and notifies the CloudAll tray instead of failing silently.
 * **Direct-to-Provider TLS:** All traffic flows directly between the user's device and the target server/cloud over TLS 1.3 (no CloudAll relay server). Supports strict SSH host-key verification, SMB 3.x encryption, and custom CA trust.
 * **Optional Client-Side E2EE Vaults (v2.0):** Modular per-folder encryption overlay (AES-256-GCM or XChaCha20-Poly1305) with filename obfuscation and recovery keys.
 * **Privacy Controls:** Redacted log export, local-only telemetry toggle, and optional PIN/OS-auth gate for opening settings.
@@ -177,7 +176,7 @@ The unified `CloudProvider` trait separates **delta/change-stream backends** fro
 | `SEC-05` | Direct TLS 1.3 & Redacted Logs | P0 | v1.0 | `[ ]` | 0% | |
 | `NET-01` | Rate Limits, Pools & Schedules | P0 | v1.0 | `[ ]` | 0% | |
 | `IPC-01` | Versioned NDJSON RPC Contract | P0 | v1.0 | `[ ]` | 0% | |
-| `GUI-01` | Lazarus Tray, Wizards & Conflict Center | P0 | v1.0 | `[ ]` | 0% | |
+| `GUI-01` | Desktop GUI (egui/eframe): Tray, Wizards & Conflict Center | P0 | v1.0 | `[ ]` | 0% | |
 | `CLI-01` | `cloudall` CLI, JSON Output & Hooks | P1 | v1.0 | `[ ]` | 0% | |
 | `PKG-01` | Cross-OS CI Builds, SBOM & Checksums | P0 | v1.0 | `[ ]` | 0% | |
 | `TST-01` | Fault-Injection Simulation Suite | P0 | v1.0 | `[ ]` | 0% | |
@@ -189,8 +188,8 @@ The unified `CloudProvider` trait separates **delta/change-stream backends** fro
 
 | Milestone | Deliverable | Acceptance Criteria |
 | :--- | :--- | :--- |
-| **M1: Skeleton & IPC** | `cloudalld` + Lazarus tray handshake, SQLite schema, keyring stub | Daemon starts/stops cleanly; GUI connects over socket/pipe and closes without killing `cloudalld`. |
+| **M1: Skeleton & IPC** | `cloudalld` + GUI tray handshake, SQLite schema, keyring stub | Daemon starts/stops cleanly; GUI connects over socket/pipe and closes without killing `cloudalld`. |
 | **M2: Core Engine + First Backends** | 3-way merge, CLI, Google Drive + OneDrive/M365 | Create, edit, move, rename, delete, and conflict-copy round-trips pass; survives mid-upload drops. |
 | **M3: Open & LAN Protocols** | S3, SFTP/SSH, SMB/Samba, WebDAV, FTP/FTPS | All backends pass scan/poll reconciliation, hash/size checks, and credential isolation tests. |
-| **M4: GUI & Hardening** | Full Lazarus UX, `.cloudallignore`, bandwidth caps, fault suite | Zero plaintext secrets on disk; all conflict actions work; 10k+ file soak test passes. |
+| **M4: GUI & Hardening** | Full GUI UX, `.cloudallignore`, bandwidth caps, fault suite | Zero plaintext secrets on disk; all conflict actions work; 10k+ file soak test passes. |
 | **M5: Release v1.0** | Signed/checksummed installers for Linux, macOS, Windows | Clean install, autostart, keyring unlock recovery, and docs verified. |

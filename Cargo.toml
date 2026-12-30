@@ -5,6 +5,7 @@ members = [
     "crates/cloudall-providers",
     "crates/cloudalld",
     "crates/cloudall",
+    "crates/cloudall-gui",
 ]
 
 [workspace.package]
