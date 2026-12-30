@@ -598,18 +598,18 @@ dependencies = [
 
 [[package]]
 name = "cloudall"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "cloudall-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "cloudall-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui_system_font_provider",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "cloudall-providers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "cloudall-core",
@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "cloudalld"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cloudall-core",
  "tokio",
