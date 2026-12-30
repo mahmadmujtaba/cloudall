@@ -3,6 +3,9 @@
 use eframe::egui;
 
 mod app;
+mod fonts;
+mod settings;
+mod theme;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {

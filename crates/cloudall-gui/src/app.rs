@@ -1,21 +1,8 @@
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui};
 
-const BG: Color32 = Color32::from_rgb(8, 12, 20);
-const TOP_BG: Color32 = Color32::from_rgb(11, 16, 26);
-const SIDEBAR_BG: Color32 = Color32::from_rgb(11, 16, 26);
-const PANEL_BG: Color32 = Color32::from_rgb(15, 23, 36);
-const CARD_BG: Color32 = Color32::from_rgb(22, 32, 48);
-const INPUT_BG: Color32 = Color32::from_rgb(13, 20, 32);
-const BORDER: Color32 = Color32::from_rgb(31, 43, 62);
-const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
-const ACCENT_DARK: Color32 = Color32::from_rgb(29, 78, 216);
-const SELECT_BG: Color32 = Color32::from_rgb(30, 64, 130);
-const TEXT: Color32 = Color32::from_rgb(226, 232, 240);
-const MUTED: Color32 = Color32::from_rgb(148, 163, 184);
-const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
-const AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-const PURPLE: Color32 = Color32::from_rgb(139, 92, 246);
-const WHITE: Color32 = Color32::from_rgb(248, 250, 252);
+use crate::fonts;
+use crate::settings;
+use crate::theme::{self, palette, THEMES, ZOOM_LEVELS};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Nav {
@@ -63,9 +50,9 @@ impl Service {
 
     fn color(self) -> Color32 {
         match self {
-            Service::GoogleDrive => Color32::from_rgb(234, 179, 8),
-            Service::OneDrive => Color32::from_rgb(14, 165, 233),
-            Service::ICloud => Color32::from_rgb(148, 163, 184),
+            Service::GoogleDrive => palette().amber,
+            Service::OneDrive => palette().accent,
+            Service::ICloud => palette().muted,
         }
     }
 }
@@ -96,13 +83,12 @@ impl FileType {
 
     fn color(self) -> Color32 {
         match self {
-            FileType::Xlsx => Color32::from_rgb(22, 163, 74),
-            FileType::Txt => Color32::from_rgb(100, 116, 139),
-            FileType::Md => Color32::from_rgb(100, 116, 139),
-            FileType::Jpg => Color32::from_rgb(6, 182, 212),
-            FileType::Pptx => Color32::from_rgb(234, 88, 12),
-            FileType::Pdf => Color32::from_rgb(220, 38, 38),
-            FileType::Psd => Color32::from_rgb(37, 99, 235),
+            FileType::Xlsx => palette().green,
+            FileType::Txt | FileType::Md => palette().muted,
+            FileType::Jpg => palette().accent,
+            FileType::Pptx => palette().amber,
+            FileType::Pdf => palette().red,
+            FileType::Psd => palette().purple,
         }
     }
 }
@@ -129,6 +115,23 @@ enum TransferStatus {
     Queued,
 }
 
+#[derive(Clone, Copy)]
+enum ThemeColor {
+    Accent,
+    Green,
+    Purple,
+}
+
+impl ThemeColor {
+    fn resolve(self) -> Color32 {
+        match self {
+            ThemeColor::Accent => palette().accent,
+            ThemeColor::Green => palette().green,
+            ThemeColor::Purple => palette().purple,
+        }
+    }
+}
+
 struct Transfer {
     name: &'static str,
     from: Endpoint,
@@ -136,13 +139,19 @@ struct Transfer {
     progress: f32,
     speed: &'static str,
     eta: &'static str,
-    color: Color32,
+    color: ThemeColor,
     file_type: FileType,
     status: TransferStatus,
 }
 
 pub struct CloudAllApp {
     nav: Nav,
+    theme_idx: usize,
+    dark_mode: bool,
+    zoom_percent: u32,
+    system_fonts: Vec<String>,
+    selected_font: String,
+    font_filter: String,
     search_query: String,
     preview_tab: usize,
     left_files: Vec<FileEntry>,
@@ -155,9 +164,65 @@ pub struct CloudAllApp {
 
 impl CloudAllApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        configure_style(&cc.egui_ctx);
+        let ctx = &cc.egui_ctx;
+        let saved = settings::load().unwrap_or_default();
+
+        let dark_mode = match std::env::var("CLOUDALL_GUI_LIGHT").ok().as_deref() {
+            Some("1") => false,
+            Some("0") => true,
+            _ => saved.dark_mode,
+        };
+        let theme_idx = std::env::var("CLOUDALL_GUI_THEME")
+            .ok()
+            .and_then(|name| {
+                THEMES
+                    .iter()
+                    .position(|theme_def| theme_def.name.eq_ignore_ascii_case(&name))
+            })
+            .unwrap_or(saved.theme_idx)
+            .min(THEMES.len() - 1);
+        let zoom_percent = if ZOOM_LEVELS.contains(&saved.zoom_percent) {
+            saved.zoom_percent
+        } else {
+            100
+        };
+        let upload_limit = saved.upload_limit;
+        let download_limit = saved.download_limit;
+        let pause_on_metered = saved.pause_on_metered;
+
+        fonts::install_system_font_provider(ctx);
+        theme::configure_base_style(ctx);
+        theme::apply_palette(ctx, theme::theme_palette(theme_idx, dark_mode));
+
+        let system_fonts = fonts::list_system_fonts();
+        let saved_font_valid = !saved.selected_font.is_empty()
+            && system_fonts
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&saved.selected_font));
+        let selected_font = if saved_font_valid {
+            saved.selected_font.clone()
+        } else {
+            fonts::detect_system_ui_font(&system_fonts).unwrap_or_default()
+        };
+        if !selected_font.is_empty() {
+            fonts::apply_font(ctx, &selected_font);
+        }
+        ctx.set_zoom_factor(zoom_percent as f32 / 100.0);
+
+        let nav = if std::env::var("CLOUDALL_GUI_START").ok().as_deref() == Some("settings") {
+            Nav::Settings
+        } else {
+            Nav::FileManager
+        };
+
         Self {
-            nav: Nav::FileManager,
+            nav,
+            theme_idx,
+            dark_mode,
+            zoom_percent,
+            system_fonts,
+            selected_font,
+            font_filter: String::new(),
             search_query: String::new(),
             preview_tab: 0,
             left_files: vec![
@@ -325,7 +390,7 @@ impl CloudAllApp {
                     progress: 0.78,
                     speed: "16.4 MB/s",
                     eta: "00:00:08",
-                    color: ACCENT,
+                    color: ThemeColor::Accent,
                     file_type: FileType::Jpg,
                     status: TransferStatus::Transferring,
                 },
@@ -336,7 +401,7 @@ impl CloudAllApp {
                     progress: 0.65,
                     speed: "12.1 MB/s",
                     eta: "00:00:14",
-                    color: GREEN,
+                    color: ThemeColor::Green,
                     file_type: FileType::Pptx,
                     status: TransferStatus::Transferring,
                 },
@@ -347,14 +412,14 @@ impl CloudAllApp {
                     progress: 0.0,
                     speed: "-",
                     eta: "-",
-                    color: PURPLE,
+                    color: ThemeColor::Purple,
                     file_type: FileType::Pdf,
                     status: TransferStatus::Queued,
                 },
             ],
-            upload_limit: 0,
-            download_limit: 0,
-            pause_on_metered: true,
+            upload_limit,
+            download_limit,
+            pause_on_metered,
         }
     }
 
@@ -363,14 +428,19 @@ impl CloudAllApp {
             .exact_size(52.0)
             .frame(
                 egui::Frame::new()
-                    .fill(TOP_BG)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(palette().top_bg)
+                    .stroke(Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    badge(ui, "C", Color32::from_rgb(37, 99, 235), WHITE, 26.0);
-                    ui.label(RichText::new("CloudAll").size(17.0).strong().color(WHITE));
+                    badge(ui, "C", palette().accent, palette().white, 26.0);
+                    ui.label(
+                        RichText::new("CloudAll")
+                            .size(17.0)
+                            .strong()
+                            .color(palette().text),
+                    );
                     ui.add_space(18.0);
                     let search_w = (ui.available_width() - 16.0).max(260.0);
                     ui.add_sized(
@@ -388,8 +458,8 @@ impl CloudAllApp {
             .exact_size(200.0)
             .frame(
                 egui::Frame::new()
-                    .fill(SIDEBAR_BG)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(palette().sidebar_bg)
+                    .stroke(Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(10, 8)),
             )
             .show(ui, |ui| {
@@ -415,7 +485,12 @@ impl CloudAllApp {
                 ui.separator();
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Accounts").size(10.5).strong().color(MUTED));
+                    ui.label(
+                        RichText::new("Accounts")
+                            .size(10.5)
+                            .strong()
+                            .color(palette().muted),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("+").clicked() {}
                     });
@@ -429,8 +504,8 @@ impl CloudAllApp {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        badge(ui, "i", Color32::from_rgb(30, 41, 59), MUTED, 16.0);
-                        ui.label(RichText::new("About").size(11.5).color(TEXT));
+                        badge(ui, "i", palette().card_bg, palette().muted, 16.0);
+                        ui.label(RichText::new("About").size(11.5).color(palette().text));
                     });
                 });
             });
@@ -441,16 +516,20 @@ impl CloudAllApp {
             .exact_size(26.0)
             .frame(
                 egui::Frame::new()
-                    .fill(TOP_BG)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(palette().top_bg)
+                    .stroke(Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(12, 4)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("●").size(9.0).color(GREEN));
-                    ui.label(RichText::new("Ready").size(10.5).color(TEXT));
+                    ui.label(RichText::new("●").size(9.0).color(palette().green));
+                    ui.label(RichText::new("Ready").size(10.5).color(palette().text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("cloudall-gui 0.1.0").size(9.5).color(MUTED));
+                        ui.label(
+                            RichText::new("cloudall-gui 0.1.0")
+                                .size(9.5)
+                                .color(palette().muted),
+                        );
                     });
                 });
             });
@@ -523,8 +602,8 @@ impl CloudAllApp {
         let name_w = ((width - 20.0) - 305.0).max(90.0);
 
         egui::Frame::new()
-            .fill(PANEL_BG)
-            .stroke(Stroke::new(1.0, BORDER))
+            .fill(palette().panel_bg)
+            .stroke(Stroke::new(1.0, palette().border))
             .corner_radius(12)
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
@@ -536,27 +615,34 @@ impl CloudAllApp {
                         if let Some(s) = service {
                             service_badge(ui, s, 22.0);
                         } else {
-                            badge(ui, "PC", Color32::from_rgb(37, 99, 235), WHITE, 22.0);
+                            badge(ui, "PC", palette().accent, palette().white, 22.0);
                         }
-                        ui.label(RichText::new(title).size(13.5).strong().color(WHITE));
-                        ui.label(RichText::new("v").size(10.0).color(MUTED));
+                        ui.label(
+                            RichText::new(title)
+                                .size(13.5)
+                                .strong()
+                                .color(palette().text),
+                        );
+                        ui.label(RichText::new("v").size(10.0).color(palette().muted));
                     });
                     ui.add_space(4.0);
 
                     egui::Frame::new()
-                        .fill(INPUT_BG)
-                        .stroke(Stroke::new(1.0, BORDER))
+                        .fill(palette().input_bg)
+                        .stroke(Stroke::new(1.0, palette().border))
                         .corner_radius(6)
                         .inner_margin(egui::Margin::symmetric(8, 4))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("<").size(11.0).color(MUTED));
-                                ui.label(RichText::new(path).size(10.5).color(TEXT));
+                                ui.label(RichText::new("<").size(11.0).color(palette().muted));
+                                ui.label(RichText::new(path).size(10.5).color(palette().text));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        ui.label(RichText::new("R").size(10.0).color(MUTED));
+                                        ui.label(
+                                            RichText::new("R").size(10.0).color(palette().muted),
+                                        );
                                     },
                                 );
                             });
@@ -565,14 +651,28 @@ impl CloudAllApp {
 
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
-                        cell(ui, name_w, RichText::new("Name").size(10.5).color(MUTED));
+                        cell(
+                            ui,
+                            name_w,
+                            RichText::new("Name").size(10.5).color(palette().muted),
+                        );
                         cell(
                             ui,
                             120.0,
-                            RichText::new("Date modified").size(10.5).color(MUTED),
+                            RichText::new("Date modified")
+                                .size(10.5)
+                                .color(palette().muted),
                         );
-                        cell(ui, 88.0, RichText::new("Type").size(10.5).color(MUTED));
-                        cell(ui, 55.0, RichText::new("Size").size(10.5).color(MUTED));
+                        cell(
+                            ui,
+                            88.0,
+                            RichText::new("Type").size(10.5).color(palette().muted),
+                        );
+                        cell(
+                            ui,
+                            55.0,
+                            RichText::new("Size").size(10.5).color(palette().muted),
+                        );
                     });
                     ui.separator();
 
@@ -580,43 +680,42 @@ impl CloudAllApp {
                     for (idx, file) in files.iter_mut().enumerate() {
                         let selected = file.selected;
                         let bg = if selected {
-                            SELECT_BG
+                            palette().select_bg
                         } else {
                             Color32::TRANSPARENT
                         };
-                        let row =
-                            egui::Frame::new()
-                                .fill(bg)
-                                .corner_radius(4)
-                                .inner_margin(egui::Margin::symmetric(3, 3))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        file_icon(ui, file);
-                                        cell(
-                                            ui,
-                                            name_w,
-                                            RichText::new(file.name)
-                                                .size(11.0)
-                                                .color(if selected { WHITE } else { TEXT }),
-                                        );
-                                        cell(
-                                            ui,
-                                            120.0,
-                                            RichText::new(file.modified).size(10.0).color(MUTED),
-                                        );
-                                        cell(
-                                            ui,
-                                            88.0,
-                                            RichText::new(file.kind).size(10.0).color(MUTED),
-                                        );
-                                        cell(
-                                            ui,
-                                            55.0,
-                                            RichText::new(file.size).size(10.0).color(MUTED),
-                                        );
-                                    });
+                        let row = egui::Frame::new()
+                            .fill(bg)
+                            .corner_radius(4)
+                            .inner_margin(egui::Margin::symmetric(3, 3))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    file_icon(ui, file);
+                                    cell(
+                                        ui,
+                                        name_w,
+                                        RichText::new(file.name).size(11.0).color(palette().text),
+                                    );
+                                    cell(
+                                        ui,
+                                        120.0,
+                                        RichText::new(file.modified)
+                                            .size(10.0)
+                                            .color(palette().muted),
+                                    );
+                                    cell(
+                                        ui,
+                                        88.0,
+                                        RichText::new(file.kind).size(10.0).color(palette().muted),
+                                    );
+                                    cell(
+                                        ui,
+                                        55.0,
+                                        RichText::new(file.size).size(10.0).color(palette().muted),
+                                    );
                                 });
+                            });
                         let resp = row.response.interact(Sense::click());
                         if resp.clicked() {
                             clicked_row = Some(idx);
@@ -638,16 +737,17 @@ impl CloudAllApp {
             egui::Layout::top_down(egui::Align::Center),
             |ui| {
                 ui.add_space(height * 0.36);
-                let send = egui::Button::new(RichText::new("→").size(16.0).color(WHITE))
-                    .fill(ACCENT)
+                let send = egui::Button::new(RichText::new("→").size(16.0).color(palette().white))
+                    .fill(palette().accent)
                     .stroke(Stroke::NONE)
                     .corner_radius(8);
                 ui.add_sized(egui::vec2(30.0, 30.0), send).clicked();
                 ui.add_space(6.0);
-                let receive = egui::Button::new(RichText::new("←").size(16.0).color(TEXT))
-                    .fill(CARD_BG)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(8);
+                let receive =
+                    egui::Button::new(RichText::new("←").size(16.0).color(palette().text))
+                        .fill(palette().card_bg)
+                        .stroke(Stroke::new(1.0, palette().border))
+                        .corner_radius(8);
                 if ui.add_sized(egui::vec2(30.0, 30.0), receive).clicked() {}
             },
         );
@@ -656,8 +756,8 @@ impl CloudAllApp {
     fn preview_pane(&mut self, ui: &mut Ui, width: f32) {
         let height = ui.available_height();
         egui::Frame::new()
-            .fill(PANEL_BG)
-            .stroke(Stroke::new(1.0, BORDER))
+            .fill(palette().panel_bg)
+            .stroke(Stroke::new(1.0, palette().border))
             .corner_radius(12)
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
@@ -669,12 +769,12 @@ impl CloudAllApp {
                     ui.add_space(6.0);
 
                     ui.horizontal(|ui| {
-                        badge(ui, "X", FileType::Xlsx.color(), WHITE, 22.0);
+                        badge(ui, "X", FileType::Xlsx.color(), palette().white, 22.0);
                         ui.label(
                             RichText::new("Project Plan.xlsx")
                                 .size(12.0)
                                 .strong()
-                                .color(WHITE),
+                                .color(palette().text),
                         );
                     });
                     ui.add_space(4.0);
@@ -685,11 +785,15 @@ impl CloudAllApp {
                             let btn = egui::Button::new(
                                 RichText::new(*name)
                                     .size(10.5)
-                                    .color(if selected { WHITE } else { MUTED })
+                                    .color(if selected {
+                                        palette().text
+                                    } else {
+                                        palette().muted
+                                    })
                                     .strong(),
                             )
                             .fill(if selected {
-                                CARD_BG
+                                palette().card_bg
                             } else {
                                 Color32::TRANSPARENT
                             })
@@ -730,10 +834,12 @@ impl CloudAllApp {
                         "Move To...",
                         "More Actions >",
                     ] {
-                        let btn = egui::Button::new(RichText::new(label).size(10.5).color(TEXT))
-                            .fill(CARD_BG)
-                            .stroke(Stroke::new(1.0, BORDER))
-                            .corner_radius(6);
+                        let btn = egui::Button::new(
+                            RichText::new(label).size(10.5).color(palette().text),
+                        )
+                        .fill(palette().card_bg)
+                        .stroke(Stroke::new(1.0, palette().border))
+                        .corner_radius(6);
                         if ui
                             .add_sized(egui::vec2(ui.available_width(), 25.0), btn)
                             .clicked()
@@ -745,8 +851,8 @@ impl CloudAllApp {
 
     fn transfer_queue_panel(&mut self, ui: &mut Ui, height: f32) {
         egui::Frame::new()
-            .fill(PANEL_BG)
-            .stroke(Stroke::new(1.0, BORDER))
+            .fill(palette().panel_bg)
+            .stroke(Stroke::new(1.0, palette().border))
             .corner_radius(12)
             .inner_margin(egui::Margin::symmetric(12, 8))
             .show(ui, |ui| {
@@ -761,12 +867,12 @@ impl CloudAllApp {
                 let eta_w = (w * 0.07).max(55.0);
 
                 ui.horizontal(|ui| {
-                    badge(ui, "T", ACCENT, WHITE, 18.0);
+                    badge(ui, "T", palette().accent, palette().white, 18.0);
                     ui.label(
                         RichText::new("Transfer Queue (3)")
                             .size(12.5)
                             .strong()
-                            .color(WHITE),
+                            .color(palette().text),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.small_button("...").clicked();
@@ -778,17 +884,37 @@ impl CloudAllApp {
 
                 ui.horizontal(|ui| {
                     ui.add_space(26.0);
-                    cell(ui, name_w, RichText::new("Name").size(10.0).color(MUTED));
-                    cell(ui, from_w, RichText::new("From").size(10.0).color(MUTED));
-                    cell(ui, to_w, RichText::new("To").size(10.0).color(MUTED));
+                    cell(
+                        ui,
+                        name_w,
+                        RichText::new("Name").size(10.0).color(palette().muted),
+                    );
+                    cell(
+                        ui,
+                        from_w,
+                        RichText::new("From").size(10.0).color(palette().muted),
+                    );
+                    cell(
+                        ui,
+                        to_w,
+                        RichText::new("To").size(10.0).color(palette().muted),
+                    );
                     cell(
                         ui,
                         progress_w,
-                        RichText::new("Progress").size(10.0).color(MUTED),
+                        RichText::new("Progress").size(10.0).color(palette().muted),
                     );
-                    cell(ui, speed_w, RichText::new("Speed").size(10.0).color(MUTED));
-                    cell(ui, eta_w, RichText::new("ETA").size(10.0).color(MUTED));
-                    ui.label(RichText::new("Status").size(10.0).color(MUTED));
+                    cell(
+                        ui,
+                        speed_w,
+                        RichText::new("Speed").size(10.0).color(palette().muted),
+                    );
+                    cell(
+                        ui,
+                        eta_w,
+                        RichText::new("ETA").size(10.0).color(palette().muted),
+                    );
+                    ui.label(RichText::new("Status").size(10.0).color(palette().muted));
                 });
                 ui.separator();
 
@@ -798,13 +924,15 @@ impl CloudAllApp {
                             ui,
                             transfer.file_type.letter(),
                             transfer.file_type.color(),
-                            WHITE,
+                            palette().white,
                             20.0,
                         );
                         cell(
                             ui,
                             name_w,
-                            RichText::new(transfer.name).size(10.5).color(TEXT),
+                            RichText::new(transfer.name)
+                                .size(10.5)
+                                .color(palette().text),
                         );
                         endpoint_cell(ui, transfer.from, from_w);
                         endpoint_cell(ui, transfer.to, to_w);
@@ -817,7 +945,7 @@ impl CloudAllApp {
                                 thin_progress(
                                     ui,
                                     transfer.progress,
-                                    transfer.color,
+                                    transfer.color.resolve(),
                                     (progress_w - 36.0).max(60.0),
                                 );
                                 ui.label(
@@ -826,28 +954,36 @@ impl CloudAllApp {
                                         (transfer.progress * 100.0).round() as u32
                                     ))
                                     .size(9.5)
-                                    .color(MUTED),
+                                    .color(palette().muted),
                                 );
                             },
                         );
                         cell(
                             ui,
                             speed_w,
-                            RichText::new(transfer.speed).size(10.0).color(MUTED),
+                            RichText::new(transfer.speed)
+                                .size(10.0)
+                                .color(palette().muted),
                         );
                         cell(
                             ui,
                             eta_w,
-                            RichText::new(transfer.eta).size(10.0).color(MUTED),
+                            RichText::new(transfer.eta)
+                                .size(10.0)
+                                .color(palette().muted),
                         );
                         match transfer.status {
                             TransferStatus::Transferring => {
-                                ui.label(RichText::new("●").size(9.0).color(ACCENT));
-                                ui.label(RichText::new("Transferring").size(10.0).color(ACCENT));
+                                ui.label(RichText::new("●").size(9.0).color(palette().accent));
+                                ui.label(
+                                    RichText::new("Transferring")
+                                        .size(10.0)
+                                        .color(palette().accent),
+                                );
                             }
                             TransferStatus::Queued => {
-                                ui.label(RichText::new("●").size(9.0).color(AMBER));
-                                ui.label(RichText::new("Queued").size(10.0).color(AMBER));
+                                ui.label(RichText::new("●").size(9.0).color(palette().amber));
+                                ui.label(RichText::new("Queued").size(10.0).color(palette().amber));
                             }
                         }
                         if ui.small_button("x").clicked() {}
@@ -859,42 +995,220 @@ impl CloudAllApp {
 
     fn placeholder_ui(&mut self, ui: &mut Ui, title: &str) {
         ui.add_space(8.0);
-        ui.label(RichText::new(title).size(20.0).strong().color(WHITE));
+        ui.label(
+            RichText::new(title)
+                .size(20.0)
+                .strong()
+                .color(palette().text),
+        );
         ui.add_space(8.0);
         card(ui, 150.0, |ui| {
             ui.label(
                 RichText::new("This section is part of the next iteration of the prototype.")
                     .size(12.0)
-                    .color(MUTED),
+                    .color(palette().muted),
             );
             ui.add_space(6.0);
             ui.label(
                 RichText::new("The File Manager screen is the reference layout for this demo.")
                     .size(11.0)
-                    .color(MUTED),
+                    .color(palette().muted),
             );
         });
     }
 
-    fn settings_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(8.0);
-        ui.label(RichText::new("Settings").size(20.0).strong().color(WHITE));
-        ui.add_space(8.0);
-        card(ui, 150.0, |ui| {
-            ui.checkbox(
-                &mut self.pause_on_metered,
-                "Pause background sync on metered networks",
-            );
-            ui.add_space(6.0);
-            ui.add(
-                egui::Slider::new(&mut self.upload_limit, 0..=4096)
-                    .text("Upload limit (KiB/s, 0 = unlimited)"),
-            );
-            ui.add(
-                egui::Slider::new(&mut self.download_limit, 0..=4096)
-                    .text("Download limit (KiB/s, 0 = unlimited)"),
-            );
+    fn apply_theme_now(&mut self, ctx: &egui::Context) {
+        theme::apply_palette(ctx, theme::theme_palette(self.theme_idx, self.dark_mode));
+    }
+
+    fn save_settings(&self) {
+        settings::save(&settings::PersistedSettings {
+            theme_idx: self.theme_idx,
+            dark_mode: self.dark_mode,
+            zoom_percent: self.zoom_percent,
+            selected_font: self.selected_font.clone(),
+            pause_on_metered: self.pause_on_metered,
+            upload_limit: self.upload_limit,
+            download_limit: self.download_limit,
         });
+    }
+
+    fn settings_ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Settings")
+                .size(20.0)
+                .strong()
+                .color(palette().text),
+        );
+        ui.add_space(8.0);
+
+        egui::ScrollArea::vertical()
+            .id_salt("settings_scroll")
+            .show(ui, |ui| {
+                section_card(ui, "Appearance", |ui| {
+                    egui::Grid::new("appearance_grid")
+                        .num_columns(4)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Theme").size(11.0).color(palette().muted));
+                            let theme_label = format!(
+                                "{} ({})",
+                                THEMES[self.theme_idx].name,
+                                if self.dark_mode { "Dark" } else { "Light" }
+                            );
+                            egui::ComboBox::from_id_salt("theme_combo")
+                                .width(250.0)
+                                .selected_text(RichText::new(theme_label).size(11.0))
+                                .show_ui(ui, |ui| {
+                                    for (idx, theme_def) in THEMES.iter().enumerate() {
+                                        for (dark, mode) in [(true, "Dark"), (false, "Light")] {
+                                            let selected =
+                                                self.theme_idx == idx && self.dark_mode == dark;
+                                            let label = format!("{} - {mode}", theme_def.name);
+                                            if ui
+                                                .selectable_label(
+                                                    selected,
+                                                    RichText::new(label).size(11.0),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.theme_idx = idx;
+                                                self.dark_mode = dark;
+                                                self.apply_theme_now(&ctx);
+                                                self.save_settings();
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                });
+                            ui.label(RichText::new("UI scale").size(11.0).color(palette().muted));
+                            egui::ComboBox::from_id_salt("zoom_combo")
+                                .width(90.0)
+                                .selected_text(
+                                    RichText::new(format!("{}%", self.zoom_percent)).size(11.0),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for level in ZOOM_LEVELS {
+                                        let selected = self.zoom_percent == level;
+                                        if ui
+                                            .selectable_label(
+                                                selected,
+                                                RichText::new(format!("{level}%")).size(11.0),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.zoom_percent = level;
+                                            ctx.set_zoom_factor(level as f32 / 100.0);
+                                            self.save_settings();
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label(RichText::new("Font").size(11.0).color(palette().muted));
+                            let font_label = if self.selected_font.is_empty() {
+                                "egui default".to_owned()
+                            } else {
+                                self.selected_font.clone()
+                            };
+                            egui::ComboBox::from_id_salt("font_combo")
+                                .width(250.0)
+                                .selected_text(RichText::new(font_label).size(11.0))
+                                .show_ui(ui, |ui| {
+                                    ui.add_sized(
+                                        [240.0, 24.0],
+                                        egui::TextEdit::singleline(&mut self.font_filter)
+                                            .hint_text("Filter fonts..."),
+                                    );
+                                    ui.add_space(2.0);
+                                    let filter = self.font_filter.to_lowercase();
+                                    let mut chosen: Option<String> = None;
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("font_combo_scroll")
+                                        .max_height(220.0)
+                                        .show(ui, |ui| {
+                                            for name in &self.system_fonts {
+                                                if !filter.is_empty()
+                                                    && !name.to_lowercase().contains(&filter)
+                                                {
+                                                    continue;
+                                                }
+                                                let selected = self.selected_font == *name;
+                                                if ui
+                                                    .selectable_label(
+                                                        selected,
+                                                        RichText::new(name).size(10.5),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    chosen = Some(name.clone());
+                                                }
+                                            }
+                                        });
+                                    if let Some(font) = chosen {
+                                        if fonts::apply_font(&ctx, &font) {
+                                            self.selected_font = font;
+                                            self.save_settings();
+                                        }
+                                        ui.close();
+                                    }
+                                });
+                            if ui.button("Detect system font").clicked() {
+                                if let Some(font) =
+                                    fonts::detect_system_ui_font(&self.system_fonts)
+                                {
+                                    if fonts::apply_font(&ctx, &font) {
+                                        self.selected_font = font;
+                                        self.save_settings();
+                                    }
+                                }
+                            }
+                            ui.end_row();
+                        });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Light and dark variants are themes in the list; changes apply immediately.",
+                        )
+                        .size(10.0)
+                        .color(palette().muted),
+                    );
+                });
+                ui.add_space(8.0);
+
+                section_card(ui, "Sync preferences", |ui| {
+                    if ui
+                        .checkbox(
+                            &mut self.pause_on_metered,
+                            "Pause background sync on metered networks",
+                        )
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.upload_limit, 0..=4096)
+                                .text("Upload limit (KiB/s, 0 = unlimited)"),
+                        )
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.download_limit, 0..=4096)
+                                .text("Download limit (KiB/s, 0 = unlimited)"),
+                        )
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                });
+            });
     }
 }
 
@@ -906,7 +1220,7 @@ impl eframe::App for CloudAllApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(BG)
+                    .fill(palette().bg)
                     .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .show(ui, |ui| match self.nav {
@@ -942,51 +1256,30 @@ fn file(
     }
 }
 
-fn configure_style(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BG;
-    visuals.window_fill = PANEL_BG;
-    visuals.extreme_bg_color = INPUT_BG;
-    visuals.faint_bg_color = CARD_BG;
-    visuals.widgets.noninteractive.bg_fill = CARD_BG;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.inactive.bg_fill = CARD_BG;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(30, 45, 68);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(59, 78, 105));
-    visuals.widgets.active.bg_fill = ACCENT_DARK;
-    visuals.selection.bg_fill = ACCENT_DARK;
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
-    ctx.set_theme(egui::ThemePreference::Dark);
-    ctx.set_visuals(visuals);
-
-    ctx.style_mut_of(egui::Theme::Dark, |style| {
-        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-        style.spacing.button_padding = egui::vec2(8.0, 4.0);
-        style.text_styles.insert(
-            egui::TextStyle::Body,
-            FontId::new(12.0, egui::FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            egui::TextStyle::Button,
-            FontId::new(11.5, egui::FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            egui::TextStyle::Small,
-            FontId::new(10.0, egui::FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            egui::TextStyle::Heading,
-            FontId::new(18.0, egui::FontFamily::Proportional),
-        );
-    });
+fn section_card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(palette().panel_bg)
+        .stroke(Stroke::new(1.0, palette().border))
+        .corner_radius(12)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(title)
+                    .size(13.0)
+                    .strong()
+                    .color(palette().text),
+            );
+            ui.add_space(4.0);
+            add(ui);
+        });
 }
 
 fn card<R>(ui: &mut Ui, min_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let width = ui.available_width();
     egui::Frame::new()
-        .fill(PANEL_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(palette().panel_bg)
+        .stroke(Stroke::new(1.0, palette().border))
         .corner_radius(12)
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -998,9 +1291,9 @@ fn card<R>(ui: &mut Ui, min_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn tool_button(ui: &mut Ui, label: &str) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(label).size(11.0).color(TEXT))
-        .fill(CARD_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+    let btn = egui::Button::new(RichText::new(label).size(11.0).color(palette().text))
+        .fill(palette().card_bg)
+        .stroke(Stroke::new(1.0, palette().border))
         .corner_radius(6);
     ui.add_sized(
         egui::vec2(
@@ -1034,12 +1327,12 @@ fn folder_icon(ui: &mut Ui) {
     painter.rect_filled(
         egui::Rect::from_min_size(rect.min + egui::vec2(2.0, 5.0), egui::vec2(14.0, 10.0)),
         egui::CornerRadius::same(2),
-        AMBER,
+        palette().amber,
     );
     painter.rect_filled(
         egui::Rect::from_min_size(rect.min + egui::vec2(2.0, 3.0), egui::vec2(7.0, 5.0)),
         egui::CornerRadius::same(1),
-        AMBER,
+        palette().amber,
     );
 }
 
@@ -1051,25 +1344,19 @@ fn file_icon(ui: &mut Ui, file: &FileEntry) {
             ui,
             file.file_type.letter(),
             file.file_type.color(),
-            WHITE,
+            palette().white,
             16.0,
         );
     }
 }
 
 fn service_badge(ui: &mut Ui, service: Service, size: f32) {
-    badge(
-        ui,
-        service.letter(),
-        service.color(),
-        Color32::from_rgb(15, 23, 36),
-        size,
-    );
+    badge(ui, service.letter(), service.color(), palette().white, size);
 }
 
 fn nav_item(ui: &mut Ui, selected: bool, icon: &str, label: &str) -> bool {
     let fill = if selected {
-        ACCENT_DARK
+        palette().accent_dark
     } else {
         Color32::TRANSPARENT
     };
@@ -1085,17 +1372,21 @@ fn nav_item(ui: &mut Ui, selected: bool, icon: &str, label: &str) -> bool {
                     ui,
                     icon,
                     if selected {
-                        Color32::from_rgb(37, 99, 235)
+                        palette().accent
                     } else {
-                        Color32::from_rgb(30, 41, 59)
+                        palette().card_bg
                     },
-                    if selected { WHITE } else { MUTED },
+                    if selected {
+                        palette().white
+                    } else {
+                        palette().muted
+                    },
                     18.0,
                 );
                 ui.label(RichText::new(label).size(12.0).strong().color(if selected {
-                    WHITE
+                    palette().white
                 } else {
-                    TEXT
+                    palette().text
                 }));
             });
         });
@@ -1111,11 +1402,19 @@ fn account_row(ui: &mut Ui, service: Service) {
         service_badge(ui, service, 22.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(RichText::new(service.label()).size(11.0).color(TEXT));
-            ui.label(RichText::new(service.email()).size(9.0).color(MUTED));
+            ui.label(
+                RichText::new(service.label())
+                    .size(11.0)
+                    .color(palette().text),
+            );
+            ui.label(
+                RichText::new(service.email())
+                    .size(9.0)
+                    .color(palette().muted),
+            );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new("●").size(9.0).color(GREEN));
+            ui.label(RichText::new("●").size(9.0).color(palette().green));
         });
     });
 }
@@ -1135,9 +1434,9 @@ fn detail_row(ui: &mut Ui, label: &str, value: &str) {
     ui.horizontal(|ui| {
         ui.add_sized(
             egui::vec2(58.0, 16.0),
-            egui::Label::new(RichText::new(label).size(10.0).color(MUTED)),
+            egui::Label::new(RichText::new(label).size(10.0).color(palette().muted)),
         );
-        ui.label(RichText::new(value).size(10.0).color(TEXT));
+        ui.label(RichText::new(value).size(10.0).color(palette().text));
     });
 }
 
@@ -1149,12 +1448,16 @@ fn endpoint_cell(ui: &mut Ui, endpoint: Endpoint, width: f32) {
             ui.set_min_width(width);
             match endpoint {
                 Endpoint::Local => {
-                    badge(ui, "PC", ACCENT, WHITE, 16.0);
-                    ui.label(RichText::new("Local").size(10.0).color(TEXT));
+                    badge(ui, "PC", palette().accent, palette().white, 16.0);
+                    ui.label(RichText::new("Local").size(10.0).color(palette().text));
                 }
                 Endpoint::Service(service) => {
                     service_badge(ui, service, 16.0);
-                    ui.label(RichText::new(service.label()).size(10.0).color(TEXT));
+                    ui.label(
+                        RichText::new(service.label())
+                            .size(10.0)
+                            .color(palette().text),
+                    );
                 }
             }
         },
@@ -1164,11 +1467,7 @@ fn endpoint_cell(ui: &mut Ui, endpoint: Endpoint, width: f32) {
 fn thin_progress(ui: &mut Ui, fraction: f32, color: Color32, width: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 6.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(
-        rect,
-        egui::CornerRadius::same(3),
-        Color32::from_rgb(30, 41, 59),
-    );
+    painter.rect_filled(rect, egui::CornerRadius::same(3), palette().border);
     let fill_w =
         (rect.width() * fraction.clamp(0.0, 1.0)).max(if fraction > 0.0 { 2.0 } else { 0.0 });
     if fill_w > 0.0 {

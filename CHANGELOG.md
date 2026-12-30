@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prototype: top command/search bar, navigation with cloud accounts, dual-pane
   file manager with selection, preview/details panel, transfer queue table, and
   status bar.
+- Settings page with compact dropdown controls:
+  - resolution scaling factors 80, 90, 95, 100, 105, 110, 120, 150, and 200%.
+  - system font loaded from the OS default (via fontique generic families) and
+    a searchable dropdown of installed system fonts to switch the UI typeface.
+  - 20 theme presets with dark and light variants in one dropdown (Linux 10:
+    Breeze, Adwaita, Arc, Materia, Numix, Pop!_OS, Dracula, Nord, Gruvbox,
+    Catppuccin; Windows 5: 11, 10, 8.1, 7, XP; macOS 5: Sequoia, Sonoma,
+    Ventura, Monterey, Big Sur). Theme colors drive icons as well.
+  - user choices (theme variant, scaling, font, sync preferences) are persisted
+    to `cloudall/gui-settings.json` and restored on next launch.
 
 ### Changed
 
