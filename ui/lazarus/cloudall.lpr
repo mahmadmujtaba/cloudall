@@ -4,7 +4,7 @@ program cloudall;
 
 uses
   {$ifdef unix}cthreads,{$endif}
-  Interfaces, Forms, mainform;
+  Interfaces, Forms, cloudallmainform;
 
 begin
   Application.Initialize;

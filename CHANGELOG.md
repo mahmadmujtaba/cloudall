@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Nothing yet.
+- Lazarus GUI first slice: `cloudallipcclient` (Unix socket transport, `initialize`
+  handshake, periodic `status.get`, push-event queue, reconnect backoff),
+  `cloudallstatusmodel` view model, main window with tray icon (close hides to
+  tray), and `cloudall.lpi` project file. Windows named-pipe transport is still
+  pending.
 
 ## [0.1.0] - 2026-12-30
 

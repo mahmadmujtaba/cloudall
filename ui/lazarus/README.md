@@ -14,30 +14,53 @@ never stops the daemon.
 
 ```text
 ui/lazarus/
-├── cloudall.lpr          # program entry (scaffold)
-├── cloudall.lpi          # Lazarus project file (create/open in Lazarus)
+├── cloudall.lpi          # Lazarus project file
+├── cloudall.lpr          # program entry
 └── src/
-    ├── ipc/              # IPC client thread, NDJSON parser, event queue
-    ├── forms/            # tray, main, setup wizard, conflict center, settings, logs
-    └── model/            # view models, progress coalescer, conflict list model
+    ├── ipc/
+    │   └── cloudallipcclient.pas   # IPC reader thread, JSON-RPC handshake, reconnect
+    ├── forms/
+    │   └── cloudallmainform.pas     # main window + tray (built in code, no .lfm)
+    └── model/
+        └── cloudallstatusmodel.pas # status snapshot, connection state, formatting
 ```
+
+## What is implemented (first slice)
+
+- Connect to the daemon socket (`$XDG_RUNTIME_DIR/cloudall/syncd.sock`, fallback
+  `~/.local/share/cloudall/syncd.sock`).
+- `initialize` handshake with `protocol_version` and client info.
+- Periodic `status.get` polling and push-event capture into an event queue.
+- Reconnect with exponential backoff when the daemon is absent or drops.
+- Main window showing connection/daemon status and recent events, with a
+  "Refresh now" action.
+- Tray icon with Open/Quit; closing the window hides to tray and leaves the
+  daemon running.
+
+Not yet implemented: Windows named-pipe transport, setup wizard, conflict
+center, settings, logs form, notification prompts for `auth.required` /
+`conflict.detected` / `delete.hold`, and coalesced `progress.tick` rendering
+(the event queue already carries them).
 
 ## Threading rules (see technical design §10.1)
 
 1. No IPC or file I/O on the main UI thread.
-2. The IPC reader thread parses frames and marshals updates via
-   `TThread.Queue`; it never touches LCL objects directly.
-3. `progress.tick` is coalesced in a thread-safe map and drained at 4–10 Hz.
+2. The IPC reader thread parses frames and publishes a snapshot plus an event
+   queue; it never touches LCL objects directly.
+3. The UI drains updates on a 250 ms timer (4 Hz), which coalesces bursts.
 4. On socket loss the reader reconnects with jittered backoff and resyncs with
-   `initialize` + `status.get` + `conflicts.list`.
+   `initialize` + `status.get`.
 
-## Project setup
+## Build
 
-The `.lpi` is generated when the project is first opened in Lazarus. Add
-`src/ipc`, `src/forms`, and `src/model` to the project unit search path and
-keep the output directory under `lib/` (ignored by Git).
+```sh
+lazbuild ui/lazarus/cloudall.lpi
+```
+
+The `.lpi` assumes Lazarus 2.x/3.x and Linux x86_64; open the project in
+Lazarus on another host to regenerate platform-specific build options.
 
 ## Status
 
-Scaffold only: program entry and a placeholder main form exist; no IPC or
-syncing behavior is implemented yet.
+Early scaffold: the shell, IPC client, status view model, and tray are in
+place; the form units for wizard, conflicts, settings, and logs come next.
