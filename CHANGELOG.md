@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Interactive mock provider backend in `cloudall-gui`: browsable local and
+  cloud folder trees for Google Drive, OneDrive, and iCloud Drive with folder
+  navigation/history, selection-aware preview, grid/list views, and working
+  toolbar actions (new file/folder, upload, download, share, copy, move,
+  delete).
+- Live simulated transfer queue: queued transfers start automatically, progress
+  updates over time, pause/resume/cancel work per item and globally, and
+  completed transfers are delivered into the mock destination provider.
+- Functional sync jobs, shared links, snapshots, activity log, and global
+  search: create/run/delete jobs, create/copy/revoke/delete links, create/
+  restore/delete snapshots, clear activity, and search across mock files,
+  jobs, links, and snapshots.
+- Modal dialogs for creating files/folders, sync jobs, and shared links, plus
+  status-bar feedback for every action.
+
 - `scripts/check.sh` verifying formatting, clippy (`-D warnings`), and
   `rust-analyzer diagnostics`, now required by CI alongside the existing
   checks.
