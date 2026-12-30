@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Daemon REST API implemented in `cloudalld` with `axum` (replaces the
+  planned JSON-RPC socket): `/health`, `/api/v1/status`, `/api/v1/remotes`,
+  `/api/v1/pairs`, `/api/v1/sync/now`, `sync/pause`, `sync/resume`, and
+  `/api/v1/events`; documented in `docs/DAEMON_REST_API.md`.
+- Daemon configuration (`config.toml`), platform paths (`CLOUDALL_HOME`),
+  SQLite control DB and per-pair base-state DBs, mock provider backed by a
+  remote directory, and a bidirectional sync engine with create/update/delete
+  propagation, trash for local deletes, and keep-both conflict copies.
+- `cloudall-gui` now embeds the daemon in the same process and talks to it
+  over localhost HTTP; the status bar shows live daemon state.
+- Core `hash`, `path`, and `merge` modules implemented with unit tests.
+
 - Interactive mock provider backend in `cloudall-gui`: browsable local and
   cloud folder trees for Google Drive, OneDrive, and iCloud Drive with folder
   navigation/history, selection-aware preview, grid/list views, and working

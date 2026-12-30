@@ -27,7 +27,12 @@ if ! "$ra" diagnostics . >"$diag_file" 2>&1; then
   echo "error: rust-analyzer reported errors" >&2
   exit 1
 fi
-if grep -qE '^at crate .*: ' "$diag_file"; then
+# Rust-analyzer's CLI scans the default target only and reports `#[cfg(test)]`
+# modules as `inactive_code` weak warnings. Treat every other diagnostic as a
+# failure.
+bad="$(grep -E '^at crate ' "$diag_file" \
+  | grep -v 'WeakWarning RaLint("inactive_code"' || true)"
+if [[ -n "$bad" ]]; then
   cat "$diag_file"
   echo "error: rust-analyzer reported warnings or errors" >&2
   exit 1

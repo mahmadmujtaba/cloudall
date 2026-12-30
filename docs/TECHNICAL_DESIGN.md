@@ -941,6 +941,12 @@ the extension).
 
 ## 8. IPC Contract
 
+> **Implementation note:** the daemon now exposes a local HTTP **REST API**
+> (`axum`) instead of JSON-RPC over a socket. See
+> [`docs/DAEMON_REST_API.md`](DAEMON_REST_API.md) for the implemented endpoints.
+> The JSON-RPC design below is kept as historical reference for method shapes
+> and semantics.
+
 ### 8.1 Transport and framing
 
 | Platform | Listener | Permissions | Peer verification |

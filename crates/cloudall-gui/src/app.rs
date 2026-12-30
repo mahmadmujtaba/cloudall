@@ -1,3 +1,6 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui};
 
 use crate::fonts;
@@ -508,7 +511,6 @@ pub struct CloudAllApp {
     clouds: [FilePaneState; 3],
     right_service: Service,
     active_pane: PaneSide,
-    grid_view: bool,
     transfers: Vec<Transfer>,
     sync_jobs: Vec<SyncJob>,
     activities: Vec<Activity>,
@@ -525,10 +527,12 @@ pub struct CloudAllApp {
     status_message: String,
     next_id: u64,
     search_rect: Option<egui::Rect>,
+    api_url: String,
+    daemon_status: Arc<Mutex<String>>,
 }
 
 impl CloudAllApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, api_url: String) -> Self {
         let ctx = &cc.egui_ctx;
         let saved = settings::load().unwrap_or_default();
 
@@ -574,6 +578,39 @@ impl CloudAllApp {
         }
         ctx.set_zoom_factor(zoom_percent as f32 / 100.0);
 
+        let daemon_status = Arc::new(Mutex::new("daemon connecting...".to_owned()));
+        let status_for_thread = daemon_status.clone();
+        let url_for_thread = api_url.clone();
+        let ctx_for_thread = ctx.clone();
+        std::thread::Builder::new()
+            .name("cloudall-api-poll".to_owned())
+            .spawn(move || loop {
+                let status_url = format!("{url_for_thread}/api/v1/status");
+                let text = match ureq::get(&status_url).call() {
+                    Ok(response) => match response.into_string() {
+                        Ok(body) => match serde_json::from_str::<serde_json::Value>(&body) {
+                            Ok(value) => {
+                                let state = value["overall_state"].as_str().unwrap_or("unknown");
+                                let pairs = value["pairs_count"].as_u64().unwrap_or(0);
+                                let remotes = value["remotes_count"].as_u64().unwrap_or(0);
+                                format!("daemon {state} - {pairs} pairs - {remotes} remotes")
+                            }
+                            Err(_) => "daemon: invalid response".to_owned(),
+                        },
+                        Err(_) => "daemon: unreadable response".to_owned(),
+                    },
+                    Err(_) => "daemon offline".to_owned(),
+                };
+                if let Ok(mut guard) = status_for_thread.lock() {
+                    if *guard != text {
+                        *guard = text;
+                        ctx_for_thread.request_repaint();
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            })
+            .ok();
+
         let nav = match std::env::var("CLOUDALL_GUI_START").ok().as_deref() {
             Some("settings") => Nav::Settings,
             Some("overview") => Nav::Overview,
@@ -603,7 +640,6 @@ impl CloudAllApp {
             ],
             right_service: Service::GoogleDrive,
             active_pane: PaneSide::Right,
-            grid_view: false,
             transfers: initial_transfers(),
             sync_jobs: initial_jobs(),
             activities: initial_activities(),
@@ -620,6 +656,8 @@ impl CloudAllApp {
             status_message: "Ready".to_owned(),
             next_id: 100,
             search_rect: None,
+            api_url,
+            daemon_status,
         }
     }
 
@@ -1168,18 +1206,23 @@ impl CloudAllApp {
                             .strong()
                             .color(palette().text),
                     );
-                    ui.add_space(18.0);
-                    let search_w = (ui.available_width() - 16.0).max(260.0);
-                    let search = ui.add_sized(
-                        egui::vec2(search_w, 30.0),
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .hint_text("Search files, folders, or use commands... (Ctrl+K)"),
-                    );
-                    self.search_rect = if self.search_query.trim().is_empty() {
-                        None
+                    if self.nav == Nav::FileManager {
+                        ui.add_space(18.0);
+                        let search_w = (ui.available_width() - 16.0).max(260.0);
+                        let search = ui.add_sized(
+                            egui::vec2(search_w, 30.0),
+                            egui::TextEdit::singleline(&mut self.search_query)
+                                .hint_text("Search files, folders, or use commands... (Ctrl+K)"),
+                        );
+                        self.search_rect = if self.search_query.trim().is_empty() {
+                            None
+                        } else {
+                            Some(search.rect)
+                        };
                     } else {
-                        Some(search.rect)
-                    };
+                        self.search_query.clear();
+                        self.search_rect = None;
+                    }
                 });
             });
     }
@@ -1283,7 +1326,18 @@ impl CloudAllApp {
         } else {
             self.status_message.clone()
         };
-        let version = format!("cloudall-gui {}", env!("CARGO_PKG_VERSION"));
+        let daemon_status = self
+            .daemon_status
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| "daemon unknown".to_owned());
+        let api_host = self.api_url.trim_start_matches("http://");
+        let version = format!(
+            "cloudall-gui {} | {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            daemon_status,
+            api_host
+        );
         egui::Panel::bottom("status_bar")
             .exact_size(26.0)
             .frame(
@@ -1344,13 +1398,6 @@ impl CloudAllApp {
                 self.active_pane_mut().go_up();
             }
             ui.add_space(4.0);
-            if tool_button(ui, "List").clicked() {
-                self.grid_view = false;
-            }
-            if tool_button(ui, "Grid").clicked() {
-                self.grid_view = true;
-            }
-            ui.add_space(4.0);
             if tool_button(ui, "New").clicked() {
                 self.new_item = Some(NewItemForm {
                     name: String::new(),
@@ -1398,7 +1445,6 @@ impl CloudAllApp {
             PaneSide::Left => None,
             PaneSide::Right => Some(self.right_service),
         };
-        let grid = self.grid_view;
         let content_w = (width - 76.0).max(70.0);
         let name_w = content_w * 0.42;
         let modified_w = content_w * 0.24;
@@ -1469,155 +1515,93 @@ impl CloudAllApp {
                                 );
                                 return;
                             }
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                cell(
+                                    ui,
+                                    name_w,
+                                    RichText::new("Name").size(10.5).color(palette().muted),
+                                );
+                                cell(
+                                    ui,
+                                    modified_w,
+                                    RichText::new("Date modified")
+                                        .size(10.5)
+                                        .color(palette().muted),
+                                );
+                                cell(
+                                    ui,
+                                    kind_w,
+                                    RichText::new("Type").size(10.5).color(palette().muted),
+                                );
+                                cell(
+                                    ui,
+                                    size_w,
+                                    RichText::new("Size").size(10.5).color(palette().muted),
+                                );
+                            });
+                            ui.separator();
 
-                            if grid {
-                                let grid_id = match side {
-                                    PaneSide::Left => "local_grid",
-                                    PaneSide::Right => "cloud_grid",
+                            for (idx, entry) in entries.iter().enumerate() {
+                                let bg = if selected == Some(idx) {
+                                    palette().select_bg
+                                } else {
+                                    Color32::TRANSPARENT
                                 };
-                                let grid_cols = if width < 300.0 { 2 } else { 3 };
-                                let tile_w = ((width - 20.0 - (grid_cols as f32 - 1.0) * 6.0)
-                                    / grid_cols as f32
-                                    - 12.0)
-                                    .max(36.0);
-                                egui::Grid::new(grid_id)
-                                    .num_columns(grid_cols)
-                                    .spacing([6.0, 6.0])
+                                let row = egui::Frame::new()
+                                    .fill(bg)
+                                    .corner_radius(4)
+                                    .inner_margin(egui::Margin::symmetric(3, 3))
                                     .show(ui, |ui| {
-                                        for (idx, entry) in entries.iter().enumerate() {
-                                            let tile = egui::Frame::new()
-                                                .fill(if selected == Some(idx) {
-                                                    palette().select_bg
-                                                } else {
-                                                    Color32::TRANSPARENT
-                                                })
-                                                .corner_radius(6)
-                                                .inner_margin(egui::Margin::symmetric(4, 4))
-                                                .show(ui, |ui| {
-                                                    ui.set_width(tile_w);
-                                                    ui.vertical_centered(|ui| {
-                                                        if entry.is_dir {
-                                                            folder_icon(ui);
-                                                        } else {
-                                                            badge(
-                                                                ui,
-                                                                entry.file_type.letter(),
-                                                                entry.file_type.color(),
-                                                                palette().white,
-                                                                24.0,
-                                                            );
-                                                        }
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(&entry.name)
-                                                                    .size(9.5)
-                                                                    .color(palette().text),
-                                                            )
-                                                            .truncate(),
-                                                        );
-                                                    });
-                                                });
-                                            let resp = tile.response.interact(Sense::click());
-                                            if resp.clicked() {
-                                                select_idx = Some(idx);
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            if entry.is_dir {
+                                                folder_icon(ui);
+                                            } else {
+                                                badge(
+                                                    ui,
+                                                    entry.file_type.letter(),
+                                                    entry.file_type.color(),
+                                                    palette().white,
+                                                    16.0,
+                                                );
                                             }
-                                            if resp.double_clicked() {
-                                                open_idx = Some(idx);
-                                            }
-                                            if (idx + 1) % grid_cols == 0 {
-                                                ui.end_row();
-                                            }
-                                        }
-                                    });
-                            } else {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(24.0);
-                                    cell(
-                                        ui,
-                                        name_w,
-                                        RichText::new("Name").size(10.5).color(palette().muted),
-                                    );
-                                    cell(
-                                        ui,
-                                        modified_w,
-                                        RichText::new("Date modified")
-                                            .size(10.5)
-                                            .color(palette().muted),
-                                    );
-                                    cell(
-                                        ui,
-                                        kind_w,
-                                        RichText::new("Type").size(10.5).color(palette().muted),
-                                    );
-                                    cell(
-                                        ui,
-                                        size_w,
-                                        RichText::new("Size").size(10.5).color(palette().muted),
-                                    );
-                                });
-                                ui.separator();
-
-                                for (idx, entry) in entries.iter().enumerate() {
-                                    let bg = if selected == Some(idx) {
-                                        palette().select_bg
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    };
-                                    let row = egui::Frame::new()
-                                        .fill(bg)
-                                        .corner_radius(4)
-                                        .inner_margin(egui::Margin::symmetric(3, 3))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                if entry.is_dir {
-                                                    folder_icon(ui);
-                                                } else {
-                                                    badge(
-                                                        ui,
-                                                        entry.file_type.letter(),
-                                                        entry.file_type.color(),
-                                                        palette().white,
-                                                        16.0,
-                                                    );
-                                                }
-                                                cell(
-                                                    ui,
-                                                    name_w,
-                                                    RichText::new(&entry.name)
-                                                        .size(11.0)
-                                                        .color(palette().text),
-                                                );
-                                                cell(
-                                                    ui,
-                                                    modified_w,
-                                                    RichText::new(&entry.modified)
-                                                        .size(10.0)
-                                                        .color(palette().muted),
-                                                );
-                                                cell(
-                                                    ui,
-                                                    kind_w,
-                                                    RichText::new(&entry.kind)
-                                                        .size(10.0)
-                                                        .color(palette().muted),
-                                                );
-                                                cell(
-                                                    ui,
-                                                    size_w,
-                                                    RichText::new(&entry.size)
-                                                        .size(10.0)
-                                                        .color(palette().muted),
-                                                );
-                                            });
+                                            cell(
+                                                ui,
+                                                name_w,
+                                                RichText::new(&entry.name)
+                                                    .size(11.0)
+                                                    .color(palette().text),
+                                            );
+                                            cell(
+                                                ui,
+                                                modified_w,
+                                                RichText::new(&entry.modified)
+                                                    .size(10.0)
+                                                    .color(palette().muted),
+                                            );
+                                            cell(
+                                                ui,
+                                                kind_w,
+                                                RichText::new(&entry.kind)
+                                                    .size(10.0)
+                                                    .color(palette().muted),
+                                            );
+                                            cell(
+                                                ui,
+                                                size_w,
+                                                RichText::new(&entry.size)
+                                                    .size(10.0)
+                                                    .color(palette().muted),
+                                            );
                                         });
-                                    let resp = row.response.interact(Sense::click());
-                                    if resp.clicked() {
-                                        select_idx = Some(idx);
-                                    }
-                                    if resp.double_clicked() {
-                                        open_idx = Some(idx);
-                                    }
+                                    });
+                                let resp = row.response.interact(Sense::click());
+                                if resp.clicked() {
+                                    select_idx = Some(idx);
+                                }
+                                if resp.double_clicked() {
+                                    open_idx = Some(idx);
                                 }
                             }
                         });

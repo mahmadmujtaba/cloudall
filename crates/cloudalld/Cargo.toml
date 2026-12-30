@@ -12,4 +12,13 @@ path = "src/main.rs"
 
 [dependencies]
 cloudall-core.workspace = true
+cloudall-providers.workspace = true
 tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+axum = "0.8"
+
+[dev-dependencies]
+ureq = { version = "2", default-features = false, features = ["json"] }
