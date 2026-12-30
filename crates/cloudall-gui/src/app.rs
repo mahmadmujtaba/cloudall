@@ -144,6 +144,83 @@ struct Transfer {
     status: TransferStatus,
 }
 
+struct SyncJob {
+    name: &'static str,
+    source: &'static str,
+    service: Service,
+    schedule: &'static str,
+    last_run: &'static str,
+    active: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityKind {
+    Success,
+    Info,
+    Warning,
+}
+
+impl ActivityKind {
+    fn icon(self) -> &'static str {
+        match self {
+            ActivityKind::Success => "v",
+            ActivityKind::Info => "i",
+            ActivityKind::Warning => "!",
+        }
+    }
+
+    fn color(self) -> Color32 {
+        match self {
+            ActivityKind::Success => palette().green,
+            ActivityKind::Info => palette().accent,
+            ActivityKind::Warning => palette().amber,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityFilter {
+    All,
+    Success,
+    Info,
+    Warning,
+}
+
+impl ActivityFilter {
+    fn matches(self, kind: ActivityKind) -> bool {
+        match self {
+            ActivityFilter::All => true,
+            ActivityFilter::Success => kind == ActivityKind::Success,
+            ActivityFilter::Info => kind == ActivityKind::Info,
+            ActivityFilter::Warning => kind == ActivityKind::Warning,
+        }
+    }
+}
+
+struct Activity {
+    kind: ActivityKind,
+    text: &'static str,
+    time: &'static str,
+}
+
+struct SharedLink {
+    file: &'static str,
+    file_type: FileType,
+    url: &'static str,
+    shared_with: &'static str,
+    permission: &'static str,
+    expires: &'static str,
+    active: bool,
+}
+
+struct SnapshotEntry {
+    name: &'static str,
+    created: &'static str,
+    size: &'static str,
+    files: &'static str,
+    kind: &'static str,
+}
+
 pub struct CloudAllApp {
     nav: Nav,
     theme_idx: usize,
@@ -157,6 +234,12 @@ pub struct CloudAllApp {
     left_files: Vec<FileEntry>,
     right_files: Vec<FileEntry>,
     transfers: Vec<Transfer>,
+    sync_jobs: Vec<SyncJob>,
+    activities: Vec<Activity>,
+    shared_links: Vec<SharedLink>,
+    snapshots: Vec<SnapshotEntry>,
+    activity_filter: ActivityFilter,
+    activity_query: String,
     upload_limit: u32,
     download_limit: u32,
     pause_on_metered: bool,
@@ -209,10 +292,15 @@ impl CloudAllApp {
         }
         ctx.set_zoom_factor(zoom_percent as f32 / 100.0);
 
-        let nav = if std::env::var("CLOUDALL_GUI_START").ok().as_deref() == Some("settings") {
-            Nav::Settings
-        } else {
-            Nav::FileManager
+        let nav = match std::env::var("CLOUDALL_GUI_START").ok().as_deref() {
+            Some("settings") => Nav::Settings,
+            Some("overview") => Nav::Overview,
+            Some("syncjobs") | Some("sync-jobs") => Nav::SyncJobs,
+            Some("transfers") => Nav::Transfers,
+            Some("activity") => Nav::Activity,
+            Some("sharedlinks") | Some("shared-links") => Nav::SharedLinks,
+            Some("snapshots") => Nav::Snapshots,
+            _ => Nav::FileManager,
         };
 
         Self {
@@ -417,6 +505,198 @@ impl CloudAllApp {
                     status: TransferStatus::Queued,
                 },
             ],
+            sync_jobs: vec![
+                SyncJob {
+                    name: "Projects Backup",
+                    source: "D:\\Work\\Projects",
+                    service: Service::GoogleDrive,
+                    schedule: "Hourly",
+                    last_run: "Today, 10:24 AM",
+                    active: true,
+                },
+                SyncJob {
+                    name: "Photos Sync",
+                    source: "D:\\Pictures",
+                    service: Service::OneDrive,
+                    schedule: "6 Hours",
+                    last_run: "Today, 08:15 AM",
+                    active: true,
+                },
+                SyncJob {
+                    name: "Documents to iCloud",
+                    source: "D:\\Docs",
+                    service: Service::ICloud,
+                    schedule: "Daily",
+                    last_run: "Today, 03:00 AM",
+                    active: true,
+                },
+                SyncJob {
+                    name: "Desktop Sync",
+                    source: "C:\\Users\\User\\Desktop",
+                    service: Service::OneDrive,
+                    schedule: "On Change",
+                    last_run: "Today, 09:52 AM",
+                    active: true,
+                },
+                SyncJob {
+                    name: "Website Assets",
+                    source: "D:\\Web",
+                    service: Service::GoogleDrive,
+                    schedule: "Daily",
+                    last_run: "Yesterday, 11:00 PM",
+                    active: false,
+                },
+            ],
+            activities: vec![
+                Activity {
+                    kind: ActivityKind::Success,
+                    text: "Project Plan.xlsx uploaded to Google Drive",
+                    time: "Today, 10:24 AM",
+                },
+                Activity {
+                    kind: ActivityKind::Info,
+                    text: "Design Mockup.psd downloaded from OneDrive",
+                    time: "Today, 09:50 AM",
+                },
+                Activity {
+                    kind: ActivityKind::Success,
+                    text: "Family Photo.jpg synced with iCloud Drive",
+                    time: "Yesterday, 08:20 PM",
+                },
+                Activity {
+                    kind: ActivityKind::Warning,
+                    text: "Some files skipped (unsupported type)",
+                    time: "Yesterday, 07:12 PM",
+                },
+                Activity {
+                    kind: ActivityKind::Info,
+                    text: "Sync job 'Projects Backup' started",
+                    time: "Today, 10:00 AM",
+                },
+                Activity {
+                    kind: ActivityKind::Success,
+                    text: "3 files moved from Local to Google Drive",
+                    time: "Today, 09:41 AM",
+                },
+                Activity {
+                    kind: ActivityKind::Info,
+                    text: "Snapshot 'Daily snapshot' created",
+                    time: "Today, 03:00 AM",
+                },
+                Activity {
+                    kind: ActivityKind::Warning,
+                    text: "iCloud Drive quota at 82%",
+                    time: "Yesterday, 06:00 PM",
+                },
+                Activity {
+                    kind: ActivityKind::Success,
+                    text: "Transfer queue drained",
+                    time: "Yesterday, 04:30 PM",
+                },
+                Activity {
+                    kind: ActivityKind::Info,
+                    text: "OAuth token refreshed for OneDrive",
+                    time: "Yesterday, 02:15 PM",
+                },
+                Activity {
+                    kind: ActivityKind::Info,
+                    text: "Shared link created: Design Mockup.psd",
+                    time: "Dec 11, 2026 06:42 PM",
+                },
+            ],
+            shared_links: vec![
+                SharedLink {
+                    file: "Project Plan.xlsx",
+                    file_type: FileType::Xlsx,
+                    url: "https://cloudall.link/s/8f3a2c",
+                    shared_with: "Team (3 people)",
+                    permission: "View",
+                    expires: "Never",
+                    active: true,
+                },
+                SharedLink {
+                    file: "Family Photo.jpg",
+                    file_type: FileType::Jpg,
+                    url: "https://cloudall.link/s/1b7d9e",
+                    shared_with: "Family",
+                    permission: "View",
+                    expires: "Dec 31, 2026",
+                    active: true,
+                },
+                SharedLink {
+                    file: "Design Mockup.psd",
+                    file_type: FileType::Psd,
+                    url: "https://cloudall.link/s/c42a10",
+                    shared_with: "Client (1 person)",
+                    permission: "Edit",
+                    expires: "Jan 15, 2027",
+                    active: true,
+                },
+                SharedLink {
+                    file: "Budget.xlsx",
+                    file_type: FileType::Xlsx,
+                    url: "https://cloudall.link/s/77ab21",
+                    shared_with: "Finance team",
+                    permission: "View",
+                    expires: "Never",
+                    active: true,
+                },
+                SharedLink {
+                    file: "Invoice_2026.pdf",
+                    file_type: FileType::Pdf,
+                    url: "https://cloudall.link/s/9e0f55",
+                    shared_with: "Link expired",
+                    permission: "View",
+                    expires: "Expired",
+                    active: false,
+                },
+            ],
+            snapshots: vec![
+                SnapshotEntry {
+                    name: "Before cleanup",
+                    created: "Dec 12, 2026 10:15 AM",
+                    size: "2.4 GB",
+                    files: "18,204 files",
+                    kind: "Manual",
+                },
+                SnapshotEntry {
+                    name: "Daily snapshot",
+                    created: "Dec 12, 2026 03:00 AM",
+                    size: "2.3 GB",
+                    files: "18,190 files",
+                    kind: "Automatic",
+                },
+                SnapshotEntry {
+                    name: "After project sync",
+                    created: "Dec 11, 2026 06:40 PM",
+                    size: "2.3 GB",
+                    files: "18,150 files",
+                    kind: "Manual",
+                },
+                SnapshotEntry {
+                    name: "Daily snapshot",
+                    created: "Dec 11, 2026 03:00 AM",
+                    size: "2.2 GB",
+                    files: "18,002 files",
+                    kind: "Automatic",
+                },
+                SnapshotEntry {
+                    name: "Weekly snapshot",
+                    created: "Dec 08, 2026 03:00 AM",
+                    size: "2.1 GB",
+                    files: "17,800 files",
+                    kind: "Automatic",
+                },
+                SnapshotEntry {
+                    name: "Initial backup",
+                    created: "Dec 01, 2026 12:00 AM",
+                    size: "1.9 GB",
+                    files: "16,940 files",
+                    kind: "Manual",
+                },
+            ],
+            activity_filter: ActivityFilter::All,
+            activity_query: String::new(),
             upload_limit,
             download_limit,
             pause_on_metered,
@@ -993,28 +1273,518 @@ impl CloudAllApp {
             });
     }
 
-    fn placeholder_ui(&mut self, ui: &mut Ui, title: &str) {
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(title)
-                .size(20.0)
-                .strong()
-                .color(palette().text),
+    fn overview_ui(&mut self, ui: &mut Ui) {
+        page_header(
+            ui,
+            "Overview",
+            "Sync health and recent actions across all accounts.",
         );
-        ui.add_space(8.0);
-        card(ui, 150.0, |ui| {
-            ui.label(
-                RichText::new("This section is part of the next iteration of the prototype.")
-                    .size(12.0)
-                    .color(palette().muted),
+        let active_jobs = self.sync_jobs.iter().filter(|job| job.active).count();
+        let active_transfers = self
+            .transfers
+            .iter()
+            .filter(|transfer| transfer.status == TransferStatus::Transferring)
+            .count();
+        let active_links = self.shared_links.iter().filter(|link| link.active).count();
+        let job_total = self.sync_jobs.len();
+        let link_total = self.shared_links.len();
+        let snapshot_total = self.snapshots.len();
+        ui.columns(4, |cols| {
+            stat_card(
+                &mut cols[0],
+                "Active sync jobs",
+                &format!("{active_jobs} / {job_total}"),
+                "across all accounts",
+                palette().accent,
             );
-            ui.add_space(6.0);
+            stat_card(
+                &mut cols[1],
+                "Transfers",
+                &format!("{active_transfers} running"),
+                "in the transfer queue",
+                palette().green,
+            );
+            stat_card(
+                &mut cols[2],
+                "Shared links",
+                &format!("{active_links} active"),
+                &format!("{link_total} total"),
+                palette().purple,
+            );
+            stat_card(
+                &mut cols[3],
+                "Snapshots",
+                &format!("{snapshot_total}"),
+                "restore points available",
+                palette().amber,
+            );
+        });
+        ui.add_space(8.0);
+        ui.columns(2, |cols| {
+            section_card(&mut cols[0], "Active transfers", |ui| {
+                for transfer in &self.transfers {
+                    ui.horizontal(|ui| {
+                        badge(
+                            ui,
+                            transfer.file_type.letter(),
+                            transfer.file_type.color(),
+                            palette().white,
+                            20.0,
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(transfer.name)
+                                        .size(11.0)
+                                        .strong()
+                                        .color(palette().text),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}%",
+                                                (transfer.progress * 100.0).round() as u32
+                                            ))
+                                            .size(9.5)
+                                            .color(palette().muted),
+                                        );
+                                    },
+                                );
+                            });
+                            thin_progress(
+                                ui,
+                                transfer.progress,
+                                transfer.color.resolve(),
+                                (ui.available_width() - 4.0).max(120.0),
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+            section_card(&mut cols[1], "Recent activity", |ui| {
+                for activity in self.activities.iter().take(5) {
+                    activity_row(ui, activity);
+                }
+            });
+        });
+        ui.add_space(8.0);
+        section_card(ui, "Sync jobs", |ui| {
+            egui::Grid::new("overview_jobs_grid")
+                .num_columns(4)
+                .spacing([14.0, 6.0])
+                .show(ui, |ui| {
+                    for job in &self.sync_jobs {
+                        ui.horizontal(|ui| {
+                            folder_icon(ui);
+                            ui.label(
+                                RichText::new(job.name)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(palette().text),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            service_badge(ui, job.service, 16.0);
+                            ui.label(
+                                RichText::new(job.service.label())
+                                    .size(10.0)
+                                    .color(palette().muted),
+                            );
+                        });
+                        ui.label(
+                            RichText::new(job.schedule)
+                                .size(10.0)
+                                .color(palette().muted),
+                        );
+                        ui.horizontal(|ui| {
+                            if job.active {
+                                ui.label(
+                                    RichText::new("● Active").size(10.0).color(palette().green),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new("● Paused").size(10.0).color(palette().amber),
+                                );
+                            }
+                            ui.label(RichText::new(job.last_run).size(9.5).color(palette().muted));
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    fn sync_jobs_ui(&mut self, ui: &mut Ui) {
+        page_header(
+            ui,
+            "Sync Jobs",
+            "Scheduled and event-driven folder synchronization.",
+        );
+        let active = self.sync_jobs.iter().filter(|job| job.active).count();
+        let total = self.sync_jobs.len();
+        ui.horizontal(|ui| {
             ui.label(
-                RichText::new("The File Manager screen is the reference layout for this demo.")
+                RichText::new(format!("{active} of {total} jobs active"))
                     .size(11.0)
                     .color(palette().muted),
             );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                primary_button(ui, "+ New Job").clicked();
+            });
         });
+        ui.add_space(8.0);
+        section_card(ui, "All sync jobs", |ui| {
+            egui::Grid::new("sync_jobs_grid")
+                .num_columns(6)
+                .spacing([14.0, 9.0])
+                .show(ui, |ui| {
+                    for header in [
+                        "Name",
+                        "Source",
+                        "Destination",
+                        "Schedule",
+                        "Last run",
+                        "Status",
+                    ] {
+                        ui.label(
+                            RichText::new(header)
+                                .size(10.5)
+                                .strong()
+                                .color(palette().muted),
+                        );
+                    }
+                    ui.end_row();
+                    for job in &mut self.sync_jobs {
+                        ui.horizontal(|ui| {
+                            folder_icon(ui);
+                            ui.label(
+                                RichText::new(job.name)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(palette().text),
+                            );
+                        });
+                        ui.label(RichText::new(job.source).size(10.5).color(palette().muted));
+                        ui.horizontal(|ui| {
+                            service_badge(ui, job.service, 18.0);
+                            ui.label(
+                                RichText::new(job.service.label())
+                                    .size(10.5)
+                                    .color(palette().text),
+                            );
+                        });
+                        ui.label(RichText::new(job.schedule).size(10.5).color(palette().text));
+                        ui.label(
+                            RichText::new(job.last_run)
+                                .size(10.0)
+                                .color(palette().muted),
+                        );
+                        ui.horizontal(|ui| {
+                            if job.active {
+                                ui.label(
+                                    RichText::new("● Active").size(10.0).color(palette().green),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new("● Paused").size(10.0).color(palette().amber),
+                                );
+                            }
+                            ui.checkbox(&mut job.active, "");
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    fn transfers_ui(&mut self, ui: &mut Ui) {
+        page_header(
+            ui,
+            "Transfers",
+            "Active and queued file transfers across accounts.",
+        );
+        let running = self
+            .transfers
+            .iter()
+            .filter(|transfer| transfer.status == TransferStatus::Transferring)
+            .count();
+        let queued = self.transfers.len().saturating_sub(running);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{running} running - {queued} queued"))
+                    .size(11.0)
+                    .color(palette().muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.small_button("Cancel All").clicked();
+                ui.small_button("Pause All").clicked();
+            });
+        });
+        ui.add_space(8.0);
+        section_card(ui, "Transfer queue", |ui| {
+            let cols = transfer_columns(ui);
+            transfer_header(ui, cols);
+            ui.separator();
+            for transfer in &self.transfers {
+                transfer_row(ui, transfer, cols);
+                ui.add_space(3.0);
+            }
+        });
+    }
+
+    fn activity_ui(&mut self, ui: &mut Ui) {
+        page_header(ui, "Activity", "Everything cloudalld has done recently.");
+        ui.horizontal_wrapped(|ui| {
+            for (filter, label) in [
+                (ActivityFilter::All, "All"),
+                (ActivityFilter::Success, "Success"),
+                (ActivityFilter::Info, "Info"),
+                (ActivityFilter::Warning, "Warning"),
+            ] {
+                if ui
+                    .selectable_label(self.activity_filter == filter, label)
+                    .clicked()
+                {
+                    self.activity_filter = filter;
+                }
+            }
+            ui.add_space(10.0);
+            ui.add_sized(
+                [230.0, 24.0],
+                egui::TextEdit::singleline(&mut self.activity_query)
+                    .hint_text("Search activity..."),
+            );
+        });
+        ui.add_space(8.0);
+        let query = self.activity_query.to_lowercase();
+        let filter = self.activity_filter;
+        let visible: Vec<&Activity> = self
+            .activities
+            .iter()
+            .filter(|activity| {
+                filter.matches(activity.kind)
+                    && (query.is_empty() || activity.text.to_lowercase().contains(&query))
+            })
+            .collect();
+        section_card(
+            ui,
+            &format!("Activity log ({} events)", visible.len()),
+            |ui| {
+                if visible.is_empty() {
+                    ui.label(
+                        RichText::new("No matching events.")
+                            .size(11.0)
+                            .color(palette().muted),
+                    );
+                    return;
+                }
+                for activity in visible {
+                    activity_row(ui, activity);
+                    ui.add_space(2.0);
+                }
+            },
+        );
+    }
+
+    fn shared_links_ui(&mut self, ui: &mut Ui) {
+        page_header(
+            ui,
+            "Shared Links",
+            "Public and private links created from synced files.",
+        );
+        let active = self.shared_links.iter().filter(|link| link.active).count();
+        let total = self.shared_links.len();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{active} active of {total} links"))
+                    .size(11.0)
+                    .color(palette().muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                primary_button(ui, "+ New Link").clicked();
+            });
+        });
+        ui.add_space(8.0);
+
+        let mut toggle: Option<usize> = None;
+        section_card(ui, "Shared links", |ui| {
+            egui::Grid::new("shared_links_grid")
+                .num_columns(7)
+                .spacing([14.0, 9.0])
+                .show(ui, |ui| {
+                    for header in [
+                        "File",
+                        "Link",
+                        "Shared with",
+                        "Access",
+                        "Expires",
+                        "Status",
+                        "Actions",
+                    ] {
+                        ui.label(
+                            RichText::new(header)
+                                .size(10.5)
+                                .strong()
+                                .color(palette().muted),
+                        );
+                    }
+                    ui.end_row();
+                    for (idx, link) in self.shared_links.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            badge(
+                                ui,
+                                link.file_type.letter(),
+                                link.file_type.color(),
+                                palette().white,
+                                18.0,
+                            );
+                            ui.label(
+                                RichText::new(link.file)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(palette().text),
+                            );
+                        });
+                        ui.label(
+                            RichText::new(link.url)
+                                .monospace()
+                                .size(10.0)
+                                .color(palette().accent),
+                        );
+                        ui.label(
+                            RichText::new(link.shared_with)
+                                .size(10.5)
+                                .color(palette().text),
+                        );
+                        ui.label(
+                            RichText::new(link.permission)
+                                .size(10.5)
+                                .color(palette().muted),
+                        );
+                        ui.label(
+                            RichText::new(link.expires)
+                                .size(10.5)
+                                .color(palette().muted),
+                        );
+                        if link.active {
+                            ui.label(RichText::new("● Active").size(10.0).color(palette().green));
+                        } else {
+                            ui.label(RichText::new("● Expired").size(10.0).color(palette().amber));
+                        }
+                        if ui
+                            .small_button(if link.active { "Revoke" } else { "Restore" })
+                            .clicked()
+                        {
+                            toggle = Some(idx);
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+        if let Some(idx) = toggle {
+            let active = self.shared_links[idx].active;
+            self.shared_links[idx].active = !active;
+        }
+    }
+
+    fn snapshots_ui(&mut self, ui: &mut Ui) {
+        page_header(
+            ui,
+            "Snapshots",
+            "Point-in-time restore points for synced folders.",
+        );
+        let total = self.snapshots.len();
+        let mut create = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{total} restore points available"))
+                    .size(11.0)
+                    .color(palette().muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary_button(ui, "+ Create snapshot").clicked() {
+                    create = true;
+                }
+            });
+        });
+        if create {
+            self.snapshots.insert(
+                0,
+                SnapshotEntry {
+                    name: "Manual snapshot",
+                    created: "Just now",
+                    size: "2.4 GB",
+                    files: "18,204 files",
+                    kind: "Manual",
+                },
+            );
+        }
+        ui.add_space(8.0);
+
+        let mut delete_idx: Option<usize> = None;
+        section_card(ui, "Restore points", |ui| {
+            egui::Grid::new("snapshots_grid")
+                .num_columns(6)
+                .spacing([14.0, 9.0])
+                .show(ui, |ui| {
+                    for header in ["Name", "Created", "Type", "Files", "Size", "Actions"] {
+                        ui.label(
+                            RichText::new(header)
+                                .size(10.5)
+                                .strong()
+                                .color(palette().muted),
+                        );
+                    }
+                    ui.end_row();
+                    for (idx, snap) in self.snapshots.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            badge(ui, "S", palette().purple, palette().white, 18.0);
+                            ui.label(
+                                RichText::new(snap.name)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(palette().text),
+                            );
+                        });
+                        ui.label(
+                            RichText::new(snap.created)
+                                .size(10.5)
+                                .color(palette().muted),
+                        );
+                        ui.horizontal(|ui| {
+                            let manual = snap.kind == "Manual";
+                            badge(
+                                ui,
+                                if manual { "M" } else { "A" },
+                                if manual {
+                                    palette().accent
+                                } else {
+                                    palette().green
+                                },
+                                palette().white,
+                                16.0,
+                            );
+                            ui.label(RichText::new(snap.kind).size(10.5).color(palette().text));
+                        });
+                        ui.label(RichText::new(snap.files).size(10.5).color(palette().text));
+                        ui.label(RichText::new(snap.size).size(10.5).color(palette().text));
+                        ui.horizontal(|ui| {
+                            ui.small_button("Restore").clicked();
+                            if ui.small_button("Delete").clicked() {
+                                delete_idx = Some(idx);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+        if let Some(idx) = delete_idx {
+            self.snapshots.remove(idx);
+        }
     }
 
     fn apply_theme_now(&mut self, ctx: &egui::Context) {
@@ -1156,16 +1926,6 @@ impl CloudAllApp {
                                         ui.close();
                                     }
                                 });
-                            if ui.button("Detect system font").clicked() {
-                                if let Some(font) =
-                                    fonts::detect_system_ui_font(&self.system_fonts)
-                                {
-                                    if fonts::apply_font(&ctx, &font) {
-                                        self.selected_font = font;
-                                        self.save_settings();
-                                    }
-                                }
-                            }
                             ui.end_row();
                         });
                     ui.add_space(4.0);
@@ -1226,12 +1986,12 @@ impl eframe::App for CloudAllApp {
             .show(ui, |ui| match self.nav {
                 Nav::FileManager => self.file_manager_ui(ui),
                 Nav::Settings => self.settings_ui(ui),
-                Nav::Overview => self.placeholder_ui(ui, "Overview"),
-                Nav::SyncJobs => self.placeholder_ui(ui, "Sync Jobs"),
-                Nav::Transfers => self.placeholder_ui(ui, "Transfers"),
-                Nav::Activity => self.placeholder_ui(ui, "Activity"),
-                Nav::SharedLinks => self.placeholder_ui(ui, "Shared Links"),
-                Nav::Snapshots => self.placeholder_ui(ui, "Snapshots"),
+                Nav::Overview => self.overview_ui(ui),
+                Nav::SyncJobs => self.sync_jobs_ui(ui),
+                Nav::Transfers => self.transfers_ui(ui),
+                Nav::Activity => self.activity_ui(ui),
+                Nav::SharedLinks => self.shared_links_ui(ui),
+                Nav::Snapshots => self.snapshots_ui(ui),
             });
     }
 }
@@ -1275,19 +2035,174 @@ fn section_card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-fn card<R>(ui: &mut Ui, min_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let width = ui.available_width();
+fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(title)
+            .size(18.0)
+            .strong()
+            .color(palette().text),
+    );
+    ui.label(RichText::new(subtitle).size(10.5).color(palette().muted));
+    ui.add_space(8.0);
+}
+
+fn stat_card(ui: &mut Ui, label: &str, value: &str, detail: &str, color: Color32) {
     egui::Frame::new()
         .fill(palette().panel_bg)
         .stroke(Stroke::new(1.0, palette().border))
         .corner_radius(12)
-        .inner_margin(egui::Margin::symmetric(10, 8))
+        .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
-            ui.set_width((width - 20.0).max(60.0));
-            ui.set_min_height((min_height - 16.0).max(20.0));
-            add(ui)
-        })
-        .inner
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(label).size(10.0).color(palette().muted));
+            ui.label(RichText::new(value).size(18.0).strong().color(color));
+            ui.label(RichText::new(detail).size(9.5).color(palette().muted));
+        });
+}
+
+fn primary_button(ui: &mut Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(11.0).color(palette().white))
+            .fill(palette().accent)
+            .stroke(Stroke::new(1.0, palette().accent_dark))
+            .corner_radius(6),
+    )
+}
+
+fn activity_row(ui: &mut Ui, activity: &Activity) {
+    ui.horizontal(|ui| {
+        badge(
+            ui,
+            activity.kind.icon(),
+            activity.kind.color(),
+            palette().white,
+            18.0,
+        );
+        ui.label(
+            RichText::new(activity.text)
+                .size(10.5)
+                .color(palette().text),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(activity.time)
+                    .size(9.5)
+                    .color(palette().muted),
+            );
+        });
+    });
+}
+
+#[derive(Clone, Copy)]
+struct TransferCols {
+    name_w: f32,
+    from_w: f32,
+    to_w: f32,
+    progress_w: f32,
+    speed_w: f32,
+    eta_w: f32,
+}
+
+fn transfer_columns(ui: &mut Ui) -> TransferCols {
+    let w = ui.available_width();
+    TransferCols {
+        name_w: (w * 0.20).max(150.0),
+        from_w: (w * 0.13).max(100.0),
+        to_w: (w * 0.14).max(110.0),
+        progress_w: (w * 0.15).max(120.0),
+        speed_w: (w * 0.08).max(60.0),
+        eta_w: (w * 0.07).max(55.0),
+    }
+}
+
+fn transfer_header(ui: &mut Ui, cols: TransferCols) {
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        for (width, title) in [
+            (cols.name_w, "Name"),
+            (cols.from_w, "From"),
+            (cols.to_w, "To"),
+            (cols.progress_w, "Progress"),
+            (cols.speed_w, "Speed"),
+            (cols.eta_w, "ETA"),
+        ] {
+            cell(
+                ui,
+                width,
+                RichText::new(title).size(10.0).color(palette().muted),
+            );
+        }
+        ui.label(RichText::new("Status").size(10.0).color(palette().muted));
+    });
+}
+
+fn transfer_row(ui: &mut Ui, transfer: &Transfer, cols: TransferCols) {
+    ui.horizontal(|ui| {
+        badge(
+            ui,
+            transfer.file_type.letter(),
+            transfer.file_type.color(),
+            palette().white,
+            20.0,
+        );
+        cell(
+            ui,
+            cols.name_w,
+            RichText::new(transfer.name)
+                .size(10.5)
+                .color(palette().text),
+        );
+        endpoint_cell(ui, transfer.from, cols.from_w);
+        endpoint_cell(ui, transfer.to, cols.to_w);
+        ui.allocate_ui_with_layout(
+            egui::vec2(cols.progress_w, 18.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(cols.progress_w);
+                thin_progress(
+                    ui,
+                    transfer.progress,
+                    transfer.color.resolve(),
+                    (cols.progress_w - 36.0).max(60.0),
+                );
+                ui.label(
+                    RichText::new(format!("{}%", (transfer.progress * 100.0).round() as u32))
+                        .size(9.5)
+                        .color(palette().muted),
+                );
+            },
+        );
+        cell(
+            ui,
+            cols.speed_w,
+            RichText::new(transfer.speed)
+                .size(10.0)
+                .color(palette().muted),
+        );
+        cell(
+            ui,
+            cols.eta_w,
+            RichText::new(transfer.eta)
+                .size(10.0)
+                .color(palette().muted),
+        );
+        match transfer.status {
+            TransferStatus::Transferring => {
+                ui.label(RichText::new("●").size(9.0).color(palette().accent));
+                ui.label(
+                    RichText::new("Transferring")
+                        .size(10.0)
+                        .color(palette().accent),
+                );
+            }
+            TransferStatus::Queued => {
+                ui.label(RichText::new("●").size(9.0).color(palette().amber));
+                ui.label(RichText::new("Queued").size(10.0).color(palette().amber));
+            }
+        }
+        ui.small_button("x").clicked();
+    });
 }
 
 fn tool_button(ui: &mut Ui, label: &str) -> egui::Response {

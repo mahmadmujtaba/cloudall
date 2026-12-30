@@ -24,9 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - user choices (theme variant, scaling, font, sync preferences) are persisted
     to `cloudall/gui-settings.json` and restored on next launch.
 
+- Remaining navigation pages in `cloudall-gui` are fully implemented:
+  Overview (stat cards, active transfers, recent activity, sync job summary),
+  Sync Jobs (job table with active toggles), Transfers (queue table with
+  progress, speed, ETA, and status), Activity (filterable/searchable log),
+  Shared Links (link table with revoke/restore), and Snapshots (restore-point
+  table with create/restore/delete).
+
 ### Changed
 
 - Replaced the earlier desktop GUI approach with the Rust `egui`/`eframe` GUI.
+- Enabled thin LTO, single codegen unit, and symbol stripping for release
+  builds.
 
 ## [0.1.0] - 2026-12-30
 
