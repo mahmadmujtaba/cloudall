@@ -31,11 +31,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
 
-      - name: Rust formatting
-        run: cargo fmt --all -- --check
+      - name: Install rust-analyzer
+        run: rustup component add rust-src rust-analyzer
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Formatting, clippy, rust-analyzer
+        run: bash scripts/check.sh
 
       - name: Validate IPC schema
         run: python3 -m json.tool proto/rpc-v1.schema.json > /dev/null

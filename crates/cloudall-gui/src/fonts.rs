@@ -5,7 +5,7 @@ use fontique::{Collection, CollectionOptions, GenericFamily, SourceCache, Source
 
 const SYSTEM_FONT_KEY: &str = "cloudall_system_ui";
 
-const UI_FONT_CANDIDATES: &[&str] = &[
+const UI_FONT_CANDIDATES: [&str; 10] = [
     "Cantarell",
     "Ubuntu",
     "Adwaita Sans",
@@ -45,18 +45,19 @@ pub fn detect_system_ui_font(names: &[String]) -> Option<String> {
         shared: false,
         system_fonts: true,
     });
-    #[cfg(target_os = "linux")]
-    let generics = [
-        GenericFamily::SansSerif,
-        GenericFamily::SystemUi,
-        GenericFamily::UiSansSerif,
-    ];
-    #[cfg(not(target_os = "linux"))]
-    let generics = [
-        GenericFamily::SystemUi,
-        GenericFamily::UiSansSerif,
-        GenericFamily::SansSerif,
-    ];
+    let generics = if cfg!(target_os = "linux") {
+        [
+            GenericFamily::SansSerif,
+            GenericFamily::SystemUi,
+            GenericFamily::UiSansSerif,
+        ]
+    } else {
+        [
+            GenericFamily::SystemUi,
+            GenericFamily::UiSansSerif,
+            GenericFamily::SansSerif,
+        ]
+    };
     for generic in generics {
         let ids: Vec<_> = collection.generic_families(generic).collect();
         for id in ids {

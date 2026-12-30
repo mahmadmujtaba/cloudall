@@ -217,7 +217,10 @@ pub fn set_palette(p: Palette) {
 }
 
 pub fn theme_palette(theme_idx: usize, dark: bool) -> Palette {
-    let def = THEMES.get(theme_idx).unwrap_or(&THEMES[0]);
+    let def = THEMES
+        .get(theme_idx)
+        .or_else(|| THEMES.first())
+        .expect("THEMES is non-empty");
     if dark {
         let bg = def.dark_bg;
         let panel = def.dark_panel;

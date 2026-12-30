@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/check.sh` verifying formatting, clippy (`-D warnings`), and
+  `rust-analyzer diagnostics`, now required by CI alongside the existing
+  checks.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
