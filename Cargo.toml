@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cloudall-core",
+    "crates/cloudall-providers",
+    "crates/cloudalld",
+    "crates/cloudall",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["CloudAll contributors"]
+repository = "https://github.com/mahmadmujtaba/cloudall"
+
+[workspace.dependencies]
+cloudall-core = { path = "crates/cloudall-core" }
+serde = { version = "1", features = ["derive"] }
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

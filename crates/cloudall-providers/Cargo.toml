@@ -1,0 +1,11 @@
+[package]
+name = "cloudall-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+cloudall-core.workspace = true
+async-trait.workspace = true

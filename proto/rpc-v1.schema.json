@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cloudall.invalid/proto/rpc-v1.schema.json",
+  "title": "CloudAll local IPC contract (JSON-RPC 2.0 over NDJSON) v1",
+  "description": "One JSON object per line over the Unix socket or Windows named pipe. See docs/TECHNICAL_DESIGN.md section 8. The first request must be initialize.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" },
+    { "$ref": "#/$defs/notification" }
+  ],
+  "$defs": {
+    "id": {
+      "type": ["string", "integer"]
+    },
+    "request": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "$ref": "#/$defs/id" },
+        "method": { "$ref": "#/$defs/method" },
+        "params": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "response": {
+      "type": "object",
+      "required": ["jsonrpc", "id"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "$ref": "#/$defs/id" },
+        "result": {},
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "integer" },
+            "message": { "type": "string" },
+            "data": {}
+          }
+        }
+      },
+      "oneOf": [
+        { "required": ["result"] },
+        { "required": ["error"] }
+      ],
+      "additionalProperties": false
+    },
+    "notification": {
+      "type": "object",
+      "required": ["jsonrpc", "method"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "method": { "$ref": "#/$defs/event" },
+        "params": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "method": {
+      "enum": [
+        "initialize",
+        "auth.start",
+        "auth.cancel",
+        "remote.add",
+        "remote.remove",
+        "remote.validate",
+        "pair.add",
+        "pair.remove",
+        "sync.pause",
+        "sync.resume",
+        "sync.now",
+        "conflict.resolve",
+        "conflict.undo",
+        "delete.approve",
+        "delete.cancel",
+        "config.set",
+        "logs.export",
+        "shutdown",
+        "status.get",
+        "remotes.list",
+        "pairs.list",
+        "conflicts.list",
+        "conflicts.get",
+        "transfers.list",
+        "logs.tail",
+        "quota.get",
+        "config.get"
+      ]
+    },
+    "event": {
+      "enum": [
+        "progress.tick",
+        "item.synced",
+        "conflict.detected",
+        "auth.required",
+        "rate_limited",
+        "delete.hold",
+        "status.changed",
+        "keyring.state"
+      ]
+    }
+  }
+}

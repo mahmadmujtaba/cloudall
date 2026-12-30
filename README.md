@@ -1,0 +1,68 @@
+# CloudAll
+
+**Version 0.1.0** — see [CHANGELOG.md](CHANGELOG.md)
+
+A cross-platform bidirectional cloud and network storage synchronization engine.
+
+- **`cloudalld`** — headless Rust sync daemon (networking, provider adapters, watchers,
+  3-way merge, SQLite WAL state, resumable transfers, keyring, IPC server).
+- **`cloudall`** — Rust CLI over the same local IPC channel.
+- **`CloudAll`** — Lazarus / Free Pascal tray and settings GUI (thin client over IPC).
+
+Supported backends: Google Drive, OneDrive / Microsoft 365, S3-compatible, SFTP/SSH,
+SMB/Samba, WebDAV, FTP/FTPS.
+
+## Documentation
+
+- [Full product & technical specification](docs/cloudall_full_specification.md)
+- [Technical design document](docs/TECHNICAL_DESIGN.md)
+
+## Repository layout
+
+```text
+crates/
+  cloudall-core/       # model, 3-way merge, SQLite state, outbox, filters, hashing
+  cloudall-providers/  # CloudProvider trait + adapter stubs (gdrive, onedrive, s3, ...)
+  cloudalld/           # daemon binary
+  cloudall/            # CLI binary
+ui/lazarus/            # Lazarus / Free Pascal GUI
+proto/                 # versioned JSON-RPC schema for local IPC
+tests/                 # shared fixtures and fault-injection scenarios
+docs/                  # specification and design documents
+VERSION                # current semantic version (source of truth for releases)
+CHANGELOG.md           # release history (Keep a Changelog)
+```
+
+## Build
+
+```sh
+cargo build --workspace
+cargo test --workspace
+```
+
+Requires Rust (stable). The GUI requires Lazarus / Free Pascal with LCL; see
+`ui/lazarus/README.md`.
+
+## Status
+
+Early scaffolding — see §7 of the specification for the feature tracker and §8 for
+milestones. Everything in `crates/*/src` is a structural skeleton; behavior lands per
+milestone.
+
+## Versioning
+
+CloudAll follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
+(`MAJOR.MINOR.PATCH`):
+
+- **MAJOR** — incompatible changes to stored data, the IPC protocol, or user-facing
+  behavior requiring migration.
+- **MINOR** — new features and providers, backward compatible.
+- **PATCH** — backward-compatible bug fixes and security patches.
+
+The current version is recorded in [`VERSION`](VERSION), the workspace `Cargo.toml`,
+and each release entry in [`CHANGELOG.md`](CHANGELOG.md). All components (daemon, CLI,
+GUI) share one product version; the IPC `protocol_version` is versioned separately.
+
+## License
+
+[MIT](LICENSE)
