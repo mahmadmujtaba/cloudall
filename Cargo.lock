@@ -611,7 +611,6 @@ dependencies = [
 name = "cloudall-gui"
 version = "0.1.0"
 dependencies = [
- "cloudall-core",
  "eframe",
 ]
 

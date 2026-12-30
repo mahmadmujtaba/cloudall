@@ -7,8 +7,8 @@ mod app;
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1080.0, 720.0])
-            .with_min_inner_size([860.0, 560.0])
+            .with_inner_size([1500.0, 880.0])
+            .with_min_inner_size([1220.0, 760.0])
             .with_title("CloudAll"),
         ..Default::default()
     };

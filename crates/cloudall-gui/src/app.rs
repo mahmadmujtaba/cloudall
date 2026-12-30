@@ -1,115 +1,153 @@
-use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui};
 
-use cloudall_core::{ProviderKind, SyncMode};
-use eframe::egui::{self, Color32, RichText, Ui};
-
-const BG: Color32 = Color32::from_rgb(15, 17, 23);
-const PANEL_BG: Color32 = Color32::from_rgb(22, 25, 33);
-const CARD_BG: Color32 = Color32::from_rgb(28, 32, 42);
-const BORDER: Color32 = Color32::from_rgb(48, 54, 68);
-const ACCENT: Color32 = Color32::from_rgb(96, 165, 250);
-const GREEN: Color32 = Color32::from_rgb(74, 222, 128);
-const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
-const RED: Color32 = Color32::from_rgb(248, 113, 113);
+const BG: Color32 = Color32::from_rgb(8, 12, 20);
+const TOP_BG: Color32 = Color32::from_rgb(11, 16, 26);
+const SIDEBAR_BG: Color32 = Color32::from_rgb(11, 16, 26);
+const PANEL_BG: Color32 = Color32::from_rgb(15, 23, 36);
+const CARD_BG: Color32 = Color32::from_rgb(22, 32, 48);
+const INPUT_BG: Color32 = Color32::from_rgb(13, 20, 32);
+const BORDER: Color32 = Color32::from_rgb(31, 43, 62);
+const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
+const ACCENT_DARK: Color32 = Color32::from_rgb(29, 78, 216);
+const SELECT_BG: Color32 = Color32::from_rgb(30, 64, 130);
+const TEXT: Color32 = Color32::from_rgb(226, 232, 240);
 const MUTED: Color32 = Color32::from_rgb(148, 163, 184);
+const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
+const AMBER: Color32 = Color32::from_rgb(245, 158, 11);
+const PURPLE: Color32 = Color32::from_rgb(139, 92, 246);
+const WHITE: Color32 = Color32::from_rgb(248, 250, 252);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+enum Nav {
     Overview,
-    Pairs,
-    Conflicts,
+    FileManager,
+    SyncJobs,
+    Transfers,
     Activity,
+    SharedLinks,
+    Snapshots,
     Settings,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PairState {
-    Synced,
-    Syncing,
-    Paused,
+#[derive(Clone, Copy)]
+enum Service {
+    GoogleDrive,
+    OneDrive,
+    ICloud,
 }
 
-impl PairState {
+impl Service {
     fn label(self) -> &'static str {
         match self {
-            PairState::Synced => "Synced",
-            PairState::Syncing => "Syncing",
-            PairState::Paused => "Paused",
+            Service::GoogleDrive => "Google Drive",
+            Service::OneDrive => "OneDrive",
+            Service::ICloud => "iCloud Drive",
+        }
+    }
+
+    fn email(self) -> &'static str {
+        match self {
+            Service::GoogleDrive => "user@gmail.com",
+            Service::OneDrive => "user@outlook.com",
+            Service::ICloud => "user@icloud.com",
+        }
+    }
+
+    fn letter(self) -> &'static str {
+        match self {
+            Service::GoogleDrive => "G",
+            Service::OneDrive => "O",
+            Service::ICloud => "i",
         }
     }
 
     fn color(self) -> Color32 {
         match self {
-            PairState::Synced => GREEN,
-            PairState::Syncing => ACCENT,
-            PairState::Paused => AMBER,
+            Service::GoogleDrive => Color32::from_rgb(234, 179, 8),
+            Service::OneDrive => Color32::from_rgb(14, 165, 233),
+            Service::ICloud => Color32::from_rgb(148, 163, 184),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileType {
+    Xlsx,
+    Txt,
+    Md,
+    Jpg,
+    Pptx,
+    Pdf,
+    Psd,
+}
+
+impl FileType {
+    fn letter(self) -> &'static str {
+        match self {
+            FileType::Xlsx => "X",
+            FileType::Txt => "T",
+            FileType::Md => "M",
+            FileType::Jpg => "J",
+            FileType::Pptx => "P",
+            FileType::Pdf => "P",
+            FileType::Psd => "D",
+        }
+    }
+
+    fn color(self) -> Color32 {
+        match self {
+            FileType::Xlsx => Color32::from_rgb(22, 163, 74),
+            FileType::Txt => Color32::from_rgb(100, 116, 139),
+            FileType::Md => Color32::from_rgb(100, 116, 139),
+            FileType::Jpg => Color32::from_rgb(6, 182, 212),
+            FileType::Pptx => Color32::from_rgb(234, 88, 12),
+            FileType::Pdf => Color32::from_rgb(220, 38, 38),
+            FileType::Psd => Color32::from_rgb(37, 99, 235),
+        }
+    }
+}
+
+struct FileEntry {
+    name: &'static str,
+    size: &'static str,
+    kind: &'static str,
+    modified: &'static str,
+    file_type: FileType,
+    is_dir: bool,
+    selected: bool,
 }
 
 #[derive(Clone, Copy)]
-enum EventKind {
-    Info,
-    Synced,
-    Conflict,
+enum Endpoint {
+    Local,
+    Service(Service),
 }
 
-impl EventKind {
-    fn label(self) -> &'static str {
-        match self {
-            EventKind::Info => "info",
-            EventKind::Synced => "synced",
-            EventKind::Conflict => "conflict",
-        }
-    }
-
-    fn color(self) -> Color32 {
-        match self {
-            EventKind::Info => MUTED,
-            EventKind::Synced => GREEN,
-            EventKind::Conflict => AMBER,
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransferStatus {
+    Transferring,
+    Queued,
 }
 
-struct Pair {
+struct Transfer {
     name: &'static str,
-    provider: ProviderKind,
-    local: &'static str,
-    remote: &'static str,
-    mode: SyncMode,
-    state: PairState,
+    from: Endpoint,
+    to: Endpoint,
     progress: f32,
-    pending: u32,
-    conflicts: u32,
-    up_bps: u64,
-    down_bps: u64,
-}
-
-struct Conflict {
-    pair: &'static str,
-    path: &'static str,
-    kind: &'static str,
-    local: &'static str,
-    remote: &'static str,
-}
-
-struct ActivityEvent {
-    time: String,
-    kind: EventKind,
-    text: String,
+    speed: &'static str,
+    eta: &'static str,
+    color: Color32,
+    file_type: FileType,
+    status: TransferStatus,
 }
 
 pub struct CloudAllApp {
-    tab: Tab,
-    pairs: Vec<Pair>,
-    conflicts: Vec<Conflict>,
-    events: VecDeque<ActivityEvent>,
-    simulate: bool,
-    started: Instant,
-    last_tick: Instant,
-    tick_count: u64,
+    nav: Nav,
+    search_query: String,
+    preview_tab: usize,
+    left_files: Vec<FileEntry>,
+    right_files: Vec<FileEntry>,
+    transfers: Vec<Transfer>,
     upload_limit: u32,
     download_limit: u32,
     pause_on_metered: bool,
@@ -118,535 +156,736 @@ pub struct CloudAllApp {
 impl CloudAllApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         configure_style(&cc.egui_ctx);
-        let now = Instant::now();
-        let mut app = Self {
-            tab: Tab::Overview,
-            pairs: vec![
-                Pair {
-                    name: "Documents",
-                    provider: ProviderKind::Gdrive,
-                    local: "~/Documents",
-                    remote: "/CloudAll/Documents",
-                    mode: SyncMode::Bidirectional,
-                    state: PairState::Synced,
+        Self {
+            nav: Nav::FileManager,
+            search_query: String::new(),
+            preview_tab: 0,
+            left_files: vec![
+                file(
+                    "Projects",
+                    "-",
+                    "File folder",
+                    "12/12/2026 10:24 AM",
+                    FileType::Xlsx,
+                    true,
+                    false,
+                ),
+                file(
+                    "Photos",
+                    "-",
+                    "File folder",
+                    "12/10/2026 08:15 PM",
+                    FileType::Xlsx,
+                    true,
+                    false,
+                ),
+                file(
+                    "Work",
+                    "-",
+                    "File folder",
+                    "12/09/2026 11:20 AM",
+                    FileType::Xlsx,
+                    true,
+                    false,
+                ),
+                file(
+                    "Downloads",
+                    "-",
+                    "File folder",
+                    "12/08/2026 07:45 PM",
+                    FileType::Xlsx,
+                    true,
+                    false,
+                ),
+                file(
+                    "Project Plan.xlsx",
+                    "412 KB",
+                    "XLSX File",
+                    "12/12/2026 09:40 AM",
+                    FileType::Xlsx,
+                    false,
+                    true,
+                ),
+                file(
+                    "Budget.xlsx",
+                    "256 KB",
+                    "XLSX File",
+                    "12/11/2026 06:12 PM",
+                    FileType::Xlsx,
+                    false,
+                    false,
+                ),
+                file(
+                    "Notes.txt",
+                    "12 KB",
+                    "Text Document",
+                    "12/10/2026 01:37 PM",
+                    FileType::Txt,
+                    false,
+                    false,
+                ),
+                file(
+                    "Readme.md",
+                    "8 KB",
+                    "MD File",
+                    "12/09/2026 05:20 PM",
+                    FileType::Md,
+                    false,
+                    false,
+                ),
+                file(
+                    "Presentation.pptx",
+                    "3.1 MB",
+                    "PPTX File",
+                    "12/08/2026 04:18 PM",
+                    FileType::Pptx,
+                    false,
+                    false,
+                ),
+            ],
+            right_files: vec![
+                file(
+                    "Projects",
+                    "-",
+                    "Folder",
+                    "Today, 09:55 AM",
+                    FileType::Xlsx,
+                    true,
+                    false,
+                ),
+                file(
+                    "Photos",
+                    "-",
+                    "Folder",
+                    "Yesterday, 05:20 PM",
+                    FileType::Xlsx,
+                    true,
+                    false,
+                ),
+                file(
+                    "Work",
+                    "-",
+                    "Folder",
+                    "Dec 10, 2026",
+                    FileType::Xlsx,
+                    true,
+                    false,
+                ),
+                file(
+                    "Project Plan.xlsx",
+                    "412 KB",
+                    "XLSX File",
+                    "Today, 09:40 AM",
+                    FileType::Xlsx,
+                    false,
+                    true,
+                ),
+                file(
+                    "Family Photo.jpg",
+                    "2.8 MB",
+                    "JPG File",
+                    "Yesterday, 06:10 PM",
+                    FileType::Jpg,
+                    false,
+                    false,
+                ),
+                file(
+                    "Design Mockup.psd",
+                    "12.5 MB",
+                    "PSD File",
+                    "Dec 09, 2026",
+                    FileType::Psd,
+                    false,
+                    false,
+                ),
+                file(
+                    "Notes.txt",
+                    "12 KB",
+                    "Text Document",
+                    "Dec 09, 2026",
+                    FileType::Txt,
+                    false,
+                    false,
+                ),
+                file(
+                    "Invoice_2026.pdf",
+                    "245 KB",
+                    "PDF File",
+                    "Dec 08, 2026",
+                    FileType::Pdf,
+                    false,
+                    false,
+                ),
+            ],
+            transfers: vec![
+                Transfer {
+                    name: "Landscape Wallpaper.jpg",
+                    from: Endpoint::Service(Service::GoogleDrive),
+                    to: Endpoint::Service(Service::OneDrive),
+                    progress: 0.78,
+                    speed: "16.4 MB/s",
+                    eta: "00:00:08",
+                    color: ACCENT,
+                    file_type: FileType::Jpg,
+                    status: TransferStatus::Transferring,
+                },
+                Transfer {
+                    name: "Family Video.mp4",
+                    from: Endpoint::Service(Service::OneDrive),
+                    to: Endpoint::Service(Service::ICloud),
+                    progress: 0.65,
+                    speed: "12.1 MB/s",
+                    eta: "00:00:14",
+                    color: GREEN,
+                    file_type: FileType::Pptx,
+                    status: TransferStatus::Transferring,
+                },
+                Transfer {
+                    name: "Invoice_2026.pdf",
+                    from: Endpoint::Local,
+                    to: Endpoint::Service(Service::GoogleDrive),
                     progress: 0.0,
-                    pending: 0,
-                    conflicts: 1,
-                    up_bps: 0,
-                    down_bps: 0,
-                },
-                Pair {
-                    name: "Projects",
-                    provider: ProviderKind::Onedrive,
-                    local: "~/Projects",
-                    remote: "/CloudAll/Projects",
-                    mode: SyncMode::Bidirectional,
-                    state: PairState::Syncing,
-                    progress: 0.62,
-                    pending: 5,
-                    conflicts: 0,
-                    up_bps: 640_000,
-                    down_bps: 140_000,
-                },
-                Pair {
-                    name: "Media Backup",
-                    provider: ProviderKind::S3,
-                    local: "~/Pictures",
-                    remote: "s3://cloudall/media",
-                    mode: SyncMode::MirrorUpload,
-                    state: PairState::Syncing,
-                    progress: 0.24,
-                    pending: 1,
-                    conflicts: 0,
-                    up_bps: 420_000,
-                    down_bps: 0,
-                },
-                Pair {
-                    name: "Team Share",
-                    provider: ProviderKind::Webdav,
-                    local: "~/Team",
-                    remote: "https://cloud.example/dav",
-                    mode: SyncMode::MirrorDownload,
-                    state: PairState::Paused,
-                    progress: 0.0,
-                    pending: 0,
-                    conflicts: 1,
-                    up_bps: 0,
-                    down_bps: 0,
-                },
-                Pair {
-                    name: "NAS Archive",
-                    provider: ProviderKind::Sftp,
-                    local: "~/Archive",
-                    remote: "nas.lan:/srv/cloudall",
-                    mode: SyncMode::OneWayArchive,
-                    state: PairState::Synced,
-                    progress: 0.0,
-                    pending: 0,
-                    conflicts: 0,
-                    up_bps: 0,
-                    down_bps: 0,
+                    speed: "-",
+                    eta: "-",
+                    color: PURPLE,
+                    file_type: FileType::Pdf,
+                    status: TransferStatus::Queued,
                 },
             ],
-            conflicts: vec![
-                Conflict {
-                    pair: "Documents",
-                    path: "Documents/notes.md",
-                    kind: "content change",
-                    local: "Local: edited 2 minutes ago",
-                    remote: "Remote: edited 5 minutes ago",
-                },
-                Conflict {
-                    pair: "Team Share",
-                    path: "Team Share/budget.xlsx",
-                    kind: "delete / modify",
-                    local: "Local: modified yesterday",
-                    remote: "Remote: deleted 3 hours ago",
-                },
-            ],
-            events: VecDeque::new(),
-            simulate: true,
-            started: now,
-            last_tick: now,
-            tick_count: 0,
             upload_limit: 0,
             download_limit: 0,
             pause_on_metered: true,
-        };
-
-        app.push_event(EventKind::Info, "Connected to cloudalld (protocol 1.0)");
-        app.push_event(EventKind::Synced, "Documents: 12 files synced");
-        app.push_event(EventKind::Info, "Projects: uploading 5 files");
-        app.push_event(EventKind::Conflict, "Conflict detected: Documents/notes.md");
-        app.push_event(EventKind::Info, "Media Backup: 1 file pending");
-        app
-    }
-
-    fn clock(&self) -> String {
-        let secs = self.started.elapsed().as_secs();
-        format!("{:02}:{:02}", secs / 60, secs % 60)
-    }
-
-    fn push_event(&mut self, kind: EventKind, text: impl Into<String>) {
-        let time = self.clock();
-        self.events.push_front(ActivityEvent {
-            time,
-            kind,
-            text: text.into(),
-        });
-        while self.events.len() > 200 {
-            self.events.pop_back();
         }
-    }
-
-    fn tick(&mut self, ctx: &egui::Context) {
-        if !self.simulate {
-            self.last_tick = Instant::now();
-            return;
-        }
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.2);
-        self.last_tick = now;
-        self.tick_count = self.tick_count.wrapping_add(1);
-        let phase = self.tick_count as f32 * 0.06;
-
-        let mut completed: Vec<usize> = Vec::new();
-        for (i, pair) in self.pairs.iter_mut().enumerate() {
-            if pair.state == PairState::Syncing {
-                let wave = (phase + i as f32).sin() * 0.5 + 0.5;
-                pair.progress += dt * (0.10 + 0.16 * wave);
-                pair.up_bps =
-                    (pair.up_bps as f32 * 0.7 + (420_000.0 + 260_000.0 * wave) * 0.3) as u64;
-                pair.down_bps = (pair.down_bps as f32 * 0.7
-                    + (80_000.0 + 60_000.0 * (1.0 - wave)) * 0.3)
-                    as u64;
-                if pair.progress >= 1.0 {
-                    completed.push(i);
-                }
-            }
-        }
-
-        for i in completed {
-            let name = self.pairs[i].name;
-            let pair = &mut self.pairs[i];
-            pair.progress = 0.0;
-            pair.state = PairState::Synced;
-            pair.pending = 0;
-            pair.up_bps = 0;
-            pair.down_bps = 0;
-            self.push_event(EventKind::Synced, format!("{name}: sync completed"));
-        }
-
-        if self.tick_count % 45 == 0 && !self.pairs.is_empty() {
-            let idx = (self.tick_count / 45) as usize % self.pairs.len();
-            if self.pairs[idx].state == PairState::Synced {
-                let name = self.pairs[idx].name;
-                let pair = &mut self.pairs[idx];
-                pair.state = PairState::Syncing;
-                pair.progress = 0.05;
-                pair.pending = 2 + (self.tick_count as u32 % 6);
-                self.push_event(EventKind::Info, format!("{name}: started sync"));
-            }
-        }
-
-        ctx.request_repaint_after(Duration::from_millis(100));
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
-        egui::Panel::top("cloudall_top").show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("CloudAll")
-                        .size(23.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                );
-                ui.label(RichText::new("local sync dashboard").color(MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.simulate {
-                        if ui.button("Pause demo").clicked() {
-                            self.simulate = false;
-                        }
-                    } else if ui.button("Resume demo").clicked() {
-                        self.simulate = true;
-                    }
-                    ui.label(RichText::new("Connected").color(GREEN).strong());
-                    ui.label(RichText::new("●").color(GREEN).size(18.0));
+        egui::Panel::top("top_bar")
+            .exact_size(52.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(TOP_BG)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    badge(ui, "C", Color32::from_rgb(37, 99, 235), WHITE, 26.0);
+                    ui.label(RichText::new("CloudAll").size(17.0).strong().color(WHITE));
+                    ui.add_space(18.0);
+                    let search_w = (ui.available_width() - 16.0).max(260.0);
+                    ui.add_sized(
+                        egui::vec2(search_w, 30.0),
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .hint_text("Search files, folders, or use commands... (Ctrl+K)"),
+                    );
                 });
             });
-            ui.label(
-                RichText::new("Demo mode - simulated daemon data; IPC wiring is next.")
-                    .small()
-                    .color(MUTED),
-            );
-            ui.add_space(4.0);
-        });
     }
 
-    fn nav_panel(&mut self, ui: &mut Ui) {
-        egui::Panel::left("cloudall_nav")
+    fn sidebar(&mut self, ui: &mut Ui) {
+        egui::Panel::left("sidebar")
             .resizable(false)
             .exact_size(200.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(SIDEBAR_BG)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .inner_margin(egui::Margin::symmetric(10, 8)),
+            )
             .show(ui, |ui| {
-                ui.add_space(12.0);
-                ui.label(RichText::new("WORKSPACE").small().strong().color(MUTED));
-                ui.add_space(6.0);
-
-                let open_conflicts = self.conflicts.len();
-                let tabs = [
-                    (Tab::Overview, "Overview".to_string()),
-                    (Tab::Pairs, format!("Folder pairs ({})", self.pairs.len())),
-                    (Tab::Conflicts, format!("Conflicts ({open_conflicts})")),
-                    (Tab::Activity, "Activity".to_string()),
-                    (Tab::Settings, "Settings".to_string()),
+                ui.add_space(2.0);
+                let items = [
+                    (Nav::Overview, "OV", "Overview"),
+                    (Nav::FileManager, "FM", "File Manager"),
+                    (Nav::SyncJobs, "SJ", "Sync Jobs"),
+                    (Nav::Transfers, "TR", "Transfers"),
+                    (Nav::Activity, "AC", "Activity"),
+                    (Nav::SharedLinks, "SL", "Shared Links"),
+                    (Nav::Snapshots, "SN", "Snapshots"),
+                    (Nav::Settings, "ST", "Settings"),
                 ];
-                for (tab, label) in tabs {
-                    if ui.selectable_label(self.tab == tab, label).clicked() {
-                        self.tab = tab;
+                for (nav, icon, label) in items {
+                    if nav_item(ui, self.nav == nav, icon, label) {
+                        self.nav = nav;
                     }
-                    ui.add_space(2.0);
+                    ui.add_space(1.0);
+                }
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Accounts").size(10.5).strong().color(MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("+").clicked() {}
+                    });
+                });
+                ui.add_space(2.0);
+                for service in [Service::GoogleDrive, Service::OneDrive, Service::ICloud] {
+                    account_row(ui, service);
+                    ui.add_space(4.0);
                 }
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("cloudall-gui 0.1.0").small().color(MUTED));
-                    ui.label(RichText::new("egui / eframe demo").small().color(MUTED));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        badge(ui, "i", Color32::from_rgb(30, 41, 59), MUTED, 16.0);
+                        ui.label(RichText::new("About").size(11.5).color(TEXT));
+                    });
                 });
             });
     }
 
-    fn overview_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Overview").size(20.0).strong());
-        ui.label(RichText::new("Live snapshot of your sync pairs.").color(MUTED));
-        ui.add_space(10.0);
-
-        let active = self
-            .pairs
-            .iter()
-            .filter(|p| p.state == PairState::Syncing)
-            .count();
-        let pending: u32 = self.pairs.iter().map(|p| p.pending).sum();
-        let up: u64 = self.pairs.iter().map(|p| p.up_bps).sum();
-        let down: u64 = self.pairs.iter().map(|p| p.down_bps).sum();
-        let conflicts = self.conflicts.len();
-
-        ui.horizontal_wrapped(|ui| {
-            stat_card(
-                ui,
-                "Folder pairs",
-                format!("{active} syncing / {}", self.pairs.len()),
-                ACCENT,
-            );
-            stat_card(ui, "Pending operations", pending.to_string(), AMBER);
-            stat_card(
-                ui,
-                "Open conflicts",
-                conflicts.to_string(),
-                if conflicts == 0 { GREEN } else { RED },
-            );
-            stat_card(
-                ui,
-                "Throughput",
-                format!("up {} / down {}", fmt_rate(up), fmt_rate(down)),
-                GREEN,
-            );
-        });
-
-        ui.add_space(12.0);
-        ui.label(RichText::new("Folder pairs").size(16.0).strong());
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical()
-            .id_salt("overview_pairs")
-            .max_height(280.0)
+    fn status_bar(&mut self, ui: &mut Ui) {
+        egui::Panel::bottom("status_bar")
+            .exact_size(26.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(TOP_BG)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
+            )
             .show(ui, |ui| {
-                for idx in 0..self.pairs.len() {
-                    self.pair_card(ui, idx);
-                    ui.add_space(6.0);
-                }
-            });
-
-        ui.add_space(10.0);
-        ui.label(RichText::new("Recent activity").size(16.0).strong());
-        ui.add_space(2.0);
-        for ev in self.events.iter().take(5) {
-            activity_row(ui, ev);
-        }
-    }
-
-    fn pairs_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Folder pairs").size(20.0).strong());
-        ui.label(
-            RichText::new("Each pair maps a local folder to a remote root with its own sync mode.")
-                .color(MUTED),
-        );
-        ui.add_space(10.0);
-        egui::ScrollArea::vertical()
-            .id_salt("pairs_scroll")
-            .show(ui, |ui| {
-                for idx in 0..self.pairs.len() {
-                    self.pair_card(ui, idx);
-                    ui.add_space(6.0);
-                }
-            });
-    }
-
-    fn pair_card(&mut self, ui: &mut Ui, idx: usize) {
-        let mut toggle = false;
-        let mut review = false;
-        {
-            let pair = &self.pairs[idx];
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("●").color(pair.state.color()).size(16.0));
-                    ui.label(RichText::new(pair.name).strong().size(16.0));
+                    ui.label(RichText::new("●").size(9.0).color(GREEN));
+                    ui.label(RichText::new("Ready").size(10.5).color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("cloudall-gui 0.1.0").size(9.5).color(MUTED));
+                    });
+                });
+            });
+    }
+
+    fn file_manager_ui(&mut self, ui: &mut Ui) {
+        self.toolbar(ui);
+        ui.add_space(6.0);
+
+        let queue_h = 164.0;
+        let top_h = (ui.available_height() - queue_h - 8.0).max(260.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), top_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                let gap = 8.0;
+                let preview_w = 232.0;
+                let arrows_w = 40.0;
+                let total = ui.available_width();
+                let pane_w = ((total - preview_w - arrows_w - gap * 3.0) / 2.0).max(200.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    self.file_pane(ui, pane_w, true);
+                    self.transfer_arrows(ui, arrows_w);
+                    self.file_pane(ui, pane_w, false);
+                    self.preview_pane(ui, preview_w);
+                });
+            },
+        );
+
+        ui.add_space(8.0);
+        self.transfer_queue_panel(ui, queue_h);
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for sym in ["←", "→", "↑"] {
+                if tool_button(ui, sym).clicked() {}
+            }
+            ui.add_space(4.0);
+            tool_button(ui, "List").clicked();
+            tool_button(ui, "Grid").clicked();
+            ui.add_space(4.0);
+            for label in [
+                "New", "Upload", "Download", "Share", "Copy", "Move", "Delete", "...",
+            ] {
+                if tool_button(ui, label).clicked() {}
+            }
+        });
+    }
+
+    fn file_pane(&mut self, ui: &mut Ui, width: f32, is_left: bool) {
+        let files = if is_left {
+            &mut self.left_files
+        } else {
+            &mut self.right_files
+        };
+        let height = ui.available_height();
+        let title = if is_left { "This PC" } else { "Google Drive" };
+        let path = if is_left {
+            "C:\\Users\\User\\Documents"
+        } else {
+            "My Drive"
+        };
+        let service = if is_left {
+            None
+        } else {
+            Some(Service::GoogleDrive)
+        };
+        let name_w = ((width - 20.0) - 305.0).max(90.0);
+
+        egui::Frame::new()
+            .fill(PANEL_BG)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((width - 20.0).max(120.0));
+                    ui.set_min_height((height - 16.0).max(160.0));
+
+                    ui.horizontal(|ui| {
+                        if let Some(s) = service {
+                            service_badge(ui, s, 22.0);
+                        } else {
+                            badge(ui, "PC", Color32::from_rgb(37, 99, 235), WHITE, 22.0);
+                        }
+                        ui.label(RichText::new(title).size(13.5).strong().color(WHITE));
+                        ui.label(RichText::new("v").size(10.0).color(MUTED));
+                    });
+                    ui.add_space(4.0);
+
+                    egui::Frame::new()
+                        .fill(INPUT_BG)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("<").size(11.0).color(MUTED));
+                                ui.label(RichText::new(path).size(10.5).color(TEXT));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(RichText::new("R").size(10.0).color(MUTED));
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(4.0);
+
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        cell(ui, name_w, RichText::new("Name").size(10.5).color(MUTED));
+                        cell(
+                            ui,
+                            120.0,
+                            RichText::new("Date modified").size(10.5).color(MUTED),
+                        );
+                        cell(ui, 88.0, RichText::new("Type").size(10.5).color(MUTED));
+                        cell(ui, 55.0, RichText::new("Size").size(10.5).color(MUTED));
+                    });
+                    ui.separator();
+
+                    let mut clicked_row: Option<usize> = None;
+                    for (idx, file) in files.iter_mut().enumerate() {
+                        let selected = file.selected;
+                        let bg = if selected {
+                            SELECT_BG
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let row =
+                            egui::Frame::new()
+                                .fill(bg)
+                                .corner_radius(4)
+                                .inner_margin(egui::Margin::symmetric(3, 3))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        file_icon(ui, file);
+                                        cell(
+                                            ui,
+                                            name_w,
+                                            RichText::new(file.name)
+                                                .size(11.0)
+                                                .color(if selected { WHITE } else { TEXT }),
+                                        );
+                                        cell(
+                                            ui,
+                                            120.0,
+                                            RichText::new(file.modified).size(10.0).color(MUTED),
+                                        );
+                                        cell(
+                                            ui,
+                                            88.0,
+                                            RichText::new(file.kind).size(10.0).color(MUTED),
+                                        );
+                                        cell(
+                                            ui,
+                                            55.0,
+                                            RichText::new(file.size).size(10.0).color(MUTED),
+                                        );
+                                    });
+                                });
+                        let resp = row.response.interact(Sense::click());
+                        if resp.clicked() {
+                            clicked_row = Some(idx);
+                        }
+                    }
+                    if let Some(idx) = clicked_row {
+                        for (i, file) in files.iter_mut().enumerate() {
+                            file.selected = i == idx;
+                        }
+                    }
+                });
+            });
+    }
+
+    fn transfer_arrows(&mut self, ui: &mut Ui, width: f32) {
+        let height = ui.available_height();
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, height),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                ui.add_space(height * 0.36);
+                let send = egui::Button::new(RichText::new("→").size(16.0).color(WHITE))
+                    .fill(ACCENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(8);
+                ui.add_sized(egui::vec2(30.0, 30.0), send).clicked();
+                ui.add_space(6.0);
+                let receive = egui::Button::new(RichText::new("←").size(16.0).color(TEXT))
+                    .fill(CARD_BG)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(8);
+                if ui.add_sized(egui::vec2(30.0, 30.0), receive).clicked() {}
+            },
+        );
+    }
+
+    fn preview_pane(&mut self, ui: &mut Ui, width: f32) {
+        let height = ui.available_height();
+        egui::Frame::new()
+            .fill(PANEL_BG)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((width - 20.0).max(150.0));
+                    ui.set_min_height((height - 16.0).max(200.0));
+
+                    paint_landscape(ui);
+                    ui.add_space(6.0);
+
+                    ui.horizontal(|ui| {
+                        badge(ui, "X", FileType::Xlsx.color(), WHITE, 22.0);
+                        ui.label(
+                            RichText::new("Project Plan.xlsx")
+                                .size(12.0)
+                                .strong()
+                                .color(WHITE),
+                        );
+                    });
+                    ui.add_space(4.0);
+
+                    ui.horizontal(|ui| {
+                        for (i, name) in ["Details", "General", "History"].iter().enumerate() {
+                            let selected = self.preview_tab == i;
+                            let btn = egui::Button::new(
+                                RichText::new(*name)
+                                    .size(10.5)
+                                    .color(if selected { WHITE } else { MUTED })
+                                    .strong(),
+                            )
+                            .fill(if selected {
+                                CARD_BG
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .stroke(Stroke::NONE)
+                            .corner_radius(5);
+                            if ui.add(btn).clicked() {
+                                self.preview_tab = i;
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.add_space(2.0);
+
+                    match self.preview_tab {
+                        0 => {
+                            detail_row(ui, "Type:", "XLSX File");
+                            detail_row(ui, "Size:", "412 KB");
+                            detail_row(ui, "Location:", "Google Drive > My Drive");
+                            detail_row(ui, "Modified:", "Today, 09:40 AM");
+                        }
+                        1 => {
+                            detail_row(ui, "Format:", "Office Open XML");
+                            detail_row(ui, "Created:", "Dec 01, 2026");
+                            detail_row(ui, "Versions:", "3");
+                        }
+                        _ => {
+                            detail_row(ui, "Uploaded:", "Today, 09:40 AM");
+                            detail_row(ui, "Synced:", "Today, 10:24 AM");
+                            detail_row(ui, "Devices:", "2");
+                        }
+                    }
+                    ui.add_space(6.0);
+                    for label in [
+                        "Open",
+                        "Share",
+                        "Copy Link",
+                        "Download",
+                        "Move To...",
+                        "More Actions >",
+                    ] {
+                        let btn = egui::Button::new(RichText::new(label).size(10.5).color(TEXT))
+                            .fill(CARD_BG)
+                            .stroke(Stroke::new(1.0, BORDER))
+                            .corner_radius(6);
+                        if ui
+                            .add_sized(egui::vec2(ui.available_width(), 25.0), btn)
+                            .clicked()
+                        {}
+                    }
+                });
+            });
+    }
+
+    fn transfer_queue_panel(&mut self, ui: &mut Ui, height: f32) {
+        egui::Frame::new()
+            .fill(PANEL_BG)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height((height - 16.0).max(80.0));
+                let w = ui.available_width();
+                let name_w = (w * 0.20).max(150.0);
+                let from_w = (w * 0.13).max(100.0);
+                let to_w = (w * 0.14).max(110.0);
+                let progress_w = (w * 0.15).max(120.0);
+                let speed_w = (w * 0.08).max(60.0);
+                let eta_w = (w * 0.07).max(55.0);
+
+                ui.horizontal(|ui| {
+                    badge(ui, "T", ACCENT, WHITE, 18.0);
                     ui.label(
-                        RichText::new(provider_label(pair.provider))
-                            .small()
-                            .color(MUTED),
+                        RichText::new("Transfer Queue (3)")
+                            .size(12.5)
+                            .strong()
+                            .color(WHITE),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(pair.state.label())
-                                .color(pair.state.color())
-                                .strong(),
-                        );
+                        ui.small_button("...").clicked();
+                        ui.small_button("Cancel All").clicked();
+                        if ui.small_button("Pause All").clicked() {}
                     });
                 });
-                ui.label(
-                    RichText::new(format!("{}  ->  {}", pair.local, pair.remote))
-                        .monospace()
-                        .small()
-                        .color(MUTED),
-                );
-                if pair.state == PairState::Syncing {
-                    ui.add(
-                        egui::ProgressBar::new(pair.progress)
-                            .fill(ACCENT)
-                            .show_percentage(),
-                    );
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(mode_label(pair.mode)).small());
-                    ui.separator();
-                    ui.label(RichText::new(format!("pending: {}", pair.pending)).small());
-                    if pair.conflicts > 0 {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!("conflicts: {}", pair.conflicts))
-                                .small()
-                                .strong()
-                                .color(AMBER),
-                        );
-                    }
-                    if pair.up_bps > 0 {
-                        ui.separator();
-                        ui.label(RichText::new(format!("up {}", fmt_rate(pair.up_bps))).small());
-                    }
-                    if pair.down_bps > 0 {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!("down {}", fmt_rate(pair.down_bps))).small(),
-                        );
-                    }
-                });
+                ui.add_space(2.0);
+
                 ui.horizontal(|ui| {
-                    let pause_label = if pair.state == PairState::Paused {
-                        "Resume"
-                    } else {
-                        "Pause"
-                    };
-                    if ui.button(pause_label).clicked() {
-                        toggle = true;
-                    }
-                    if pair.conflicts > 0 && ui.button("Review conflicts").clicked() {
-                        review = true;
-                    }
+                    ui.add_space(26.0);
+                    cell(ui, name_w, RichText::new("Name").size(10.0).color(MUTED));
+                    cell(ui, from_w, RichText::new("From").size(10.0).color(MUTED));
+                    cell(ui, to_w, RichText::new("To").size(10.0).color(MUTED));
+                    cell(
+                        ui,
+                        progress_w,
+                        RichText::new("Progress").size(10.0).color(MUTED),
+                    );
+                    cell(ui, speed_w, RichText::new("Speed").size(10.0).color(MUTED));
+                    cell(ui, eta_w, RichText::new("ETA").size(10.0).color(MUTED));
+                    ui.label(RichText::new("Status").size(10.0).color(MUTED));
                 });
-            });
-        }
-        if toggle {
-            self.toggle_pair(idx);
-        }
-        if review {
-            self.tab = Tab::Conflicts;
-        }
-    }
+                ui.separator();
 
-    fn toggle_pair(&mut self, idx: usize) {
-        let text = {
-            let pair = &mut self.pairs[idx];
-            if pair.state == PairState::Paused {
-                pair.state = if pair.pending > 0 {
-                    PairState::Syncing
-                } else {
-                    PairState::Synced
-                };
-                format!("{}: resumed", pair.name)
-            } else {
-                pair.state = PairState::Paused;
-                pair.up_bps = 0;
-                pair.down_bps = 0;
-                format!("{}: paused", pair.name)
-            }
-        };
-        self.push_event(EventKind::Info, text);
-    }
+                for transfer in &self.transfers {
+                    ui.horizontal(|ui| {
+                        badge(
+                            ui,
+                            transfer.file_type.letter(),
+                            transfer.file_type.color(),
+                            WHITE,
+                            20.0,
+                        );
+                        cell(
+                            ui,
+                            name_w,
+                            RichText::new(transfer.name).size(10.5).color(TEXT),
+                        );
+                        endpoint_cell(ui, transfer.from, from_w);
+                        endpoint_cell(ui, transfer.to, to_w);
 
-    fn conflicts_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Conflict Center").size(20.0).strong());
-        ui.label(
-            RichText::new(
-                "Both sides changed since the last sync. Nothing is deleted until you choose.",
-            )
-            .color(MUTED),
-        );
-        ui.add_space(10.0);
-
-        if self.conflicts.is_empty() {
-            ui.label(RichText::new("No open conflicts.").color(GREEN).strong());
-            return;
-        }
-
-        let mut action: Option<(usize, &'static str)> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("conflicts_scroll")
-            .show(ui, |ui| {
-                for (i, c) in self.conflicts.iter().enumerate() {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("!").color(AMBER).size(18.0).strong());
-                            ui.label(RichText::new(c.path).strong());
-                            ui.label(RichText::new(format!("({})", c.kind)).small().color(MUTED));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(RichText::new(c.pair).small().color(MUTED));
-                                },
-                            );
-                        });
-                        ui.label(RichText::new(c.local).small());
-                        ui.label(RichText::new(c.remote).small());
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Keep local").clicked() {
-                                action = Some((i, "keep local"));
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(progress_w, 18.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(progress_w);
+                                thin_progress(
+                                    ui,
+                                    transfer.progress,
+                                    transfer.color,
+                                    (progress_w - 36.0).max(60.0),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}%",
+                                        (transfer.progress * 100.0).round() as u32
+                                    ))
+                                    .size(9.5)
+                                    .color(MUTED),
+                                );
+                            },
+                        );
+                        cell(
+                            ui,
+                            speed_w,
+                            RichText::new(transfer.speed).size(10.0).color(MUTED),
+                        );
+                        cell(
+                            ui,
+                            eta_w,
+                            RichText::new(transfer.eta).size(10.0).color(MUTED),
+                        );
+                        match transfer.status {
+                            TransferStatus::Transferring => {
+                                ui.label(RichText::new("●").size(9.0).color(ACCENT));
+                                ui.label(RichText::new("Transferring").size(10.0).color(ACCENT));
                             }
-                            if ui.button("Keep remote").clicked() {
-                                action = Some((i, "keep remote"));
+                            TransferStatus::Queued => {
+                                ui.label(RichText::new("●").size(9.0).color(AMBER));
+                                ui.label(RichText::new("Queued").size(10.0).color(AMBER));
                             }
-                            if ui.button("Keep both").clicked() {
-                                action = Some((i, "keep both"));
-                            }
-                            if ui.button("Dismiss").clicked() {
-                                action = Some((i, "dismissed"));
-                            }
-                        });
+                        }
+                        if ui.small_button("x").clicked() {}
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(2.0);
                 }
             });
-
-        if let Some((i, label)) = action {
-            self.resolve_conflict(i, label);
-        }
     }
 
-    fn resolve_conflict(&mut self, idx: usize, action: &'static str) {
-        let conflict = self.conflicts.remove(idx);
-        if let Some(pair) = self.pairs.iter_mut().find(|p| p.name == conflict.pair) {
-            pair.conflicts = pair.conflicts.saturating_sub(1);
-        }
-        self.push_event(
-            EventKind::Info,
-            format!("{}: conflict resolved ({})", conflict.path, action),
-        );
-    }
-
-    fn activity_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Activity").size(20.0).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Clear").clicked() {
-                    self.events.clear();
-                }
-            });
+    fn placeholder_ui(&mut self, ui: &mut Ui, title: &str) {
+        ui.add_space(8.0);
+        ui.label(RichText::new(title).size(20.0).strong().color(WHITE));
+        ui.add_space(8.0);
+        card(ui, 150.0, |ui| {
+            ui.label(
+                RichText::new("This section is part of the next iteration of the prototype.")
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("The File Manager screen is the reference layout for this demo.")
+                    .size(11.0)
+                    .color(MUTED),
+            );
         });
-        ui.label(RichText::new("Push events from cloudalld (demo data).").color(MUTED));
-        ui.add_space(10.0);
-        egui::ScrollArea::vertical()
-            .id_salt("activity_scroll")
-            .show(ui, |ui| {
-                for ev in &self.events {
-                    activity_row(ui, ev);
-                }
-            });
     }
 
     fn settings_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Settings").size(20.0).strong());
-        ui.label(RichText::new("Demo controls - values are not persisted yet.").color(MUTED));
-        ui.add_space(10.0);
-
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.checkbox(&mut self.simulate, "Simulate daemon activity");
+        ui.add_space(8.0);
+        ui.label(RichText::new("Settings").size(20.0).strong().color(WHITE));
+        ui.add_space(8.0);
+        card(ui, 150.0, |ui| {
             ui.checkbox(
                 &mut self.pause_on_metered,
                 "Pause background sync on metered networks",
             );
-        });
-
-        ui.add_space(8.0);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.add_space(6.0);
             ui.add(
                 egui::Slider::new(&mut self.upload_limit, 0..=4096)
                     .text("Upload limit (KiB/s, 0 = unlimited)"),
@@ -656,31 +895,50 @@ impl CloudAllApp {
                     .text("Download limit (KiB/s, 0 = unlimited)"),
             );
         });
-
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(
-                "Next: wire the IPC client (initialize, status.get, push events) and the tray icon.",
-            )
-            .small()
-            .color(MUTED),
-        );
     }
 }
 
 impl eframe::App for CloudAllApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.tick(&ctx);
         self.top_bar(ui);
-        self.nav_panel(ui);
-        egui::CentralPanel::default().show(ui, |ui| match self.tab {
-            Tab::Overview => self.overview_ui(ui),
-            Tab::Pairs => self.pairs_ui(ui),
-            Tab::Conflicts => self.conflicts_ui(ui),
-            Tab::Activity => self.activity_ui(ui),
-            Tab::Settings => self.settings_ui(ui),
-        });
+        self.status_bar(ui);
+        self.sidebar(ui);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(egui::Margin::symmetric(10, 6)),
+            )
+            .show(ui, |ui| match self.nav {
+                Nav::FileManager => self.file_manager_ui(ui),
+                Nav::Settings => self.settings_ui(ui),
+                Nav::Overview => self.placeholder_ui(ui, "Overview"),
+                Nav::SyncJobs => self.placeholder_ui(ui, "Sync Jobs"),
+                Nav::Transfers => self.placeholder_ui(ui, "Transfers"),
+                Nav::Activity => self.placeholder_ui(ui, "Activity"),
+                Nav::SharedLinks => self.placeholder_ui(ui, "Shared Links"),
+                Nav::Snapshots => self.placeholder_ui(ui, "Snapshots"),
+            });
+    }
+}
+
+fn file(
+    name: &'static str,
+    size: &'static str,
+    kind: &'static str,
+    modified: &'static str,
+    file_type: FileType,
+    is_dir: bool,
+    selected: bool,
+) -> FileEntry {
+    FileEntry {
+        name,
+        size,
+        kind,
+        modified,
+        file_type,
+        is_dir,
+        selected,
     }
 }
 
@@ -688,84 +946,284 @@ fn configure_style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
     visuals.window_fill = PANEL_BG;
-    visuals.extreme_bg_color = Color32::from_rgb(12, 14, 19);
+    visuals.extreme_bg_color = INPUT_BG;
     visuals.faint_bg_color = CARD_BG;
     visuals.widgets.noninteractive.bg_fill = CARD_BG;
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
-    visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    visuals.widgets.inactive.bg_fill = CARD_BG;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(30, 45, 68);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(59, 78, 105));
+    visuals.widgets.active.bg_fill = ACCENT_DARK;
+    visuals.selection.bg_fill = ACCENT_DARK;
+    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.set_visuals(visuals);
 
     ctx.style_mut_of(egui::Theme::Dark, |style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
         style.text_styles.insert(
             egui::TextStyle::Body,
-            egui::FontId::new(15.0, egui::FontFamily::Proportional),
+            FontId::new(12.0, egui::FontFamily::Proportional),
         );
         style.text_styles.insert(
             egui::TextStyle::Button,
-            egui::FontId::new(14.0, egui::FontFamily::Proportional),
+            FontId::new(11.5, egui::FontFamily::Proportional),
         );
         style.text_styles.insert(
             egui::TextStyle::Small,
-            egui::FontId::new(12.0, egui::FontFamily::Proportional),
+            FontId::new(10.0, egui::FontFamily::Proportional),
         );
         style.text_styles.insert(
             egui::TextStyle::Heading,
-            egui::FontId::new(22.0, egui::FontFamily::Proportional),
+            FontId::new(18.0, egui::FontFamily::Proportional),
         );
     });
 }
 
-fn stat_card(ui: &mut Ui, label: &str, value: String, color: Color32) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_min_width(170.0);
-        ui.label(RichText::new(label).small().color(MUTED));
-        ui.label(RichText::new(value).size(18.0).strong().color(color));
-    });
+fn card<R>(ui: &mut Ui, min_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let width = ui.available_width();
+    egui::Frame::new()
+        .fill(PANEL_BG)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(12)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width((width - 20.0).max(60.0));
+            ui.set_min_height((min_height - 16.0).max(20.0));
+            add(ui)
+        })
+        .inner
 }
 
-fn activity_row(ui: &mut Ui, ev: &ActivityEvent) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(&ev.time).monospace().small().color(MUTED));
-        ui.label(
-            RichText::new(ev.kind.label())
-                .small()
-                .strong()
-                .color(ev.kind.color()),
-        );
-        ui.label(RichText::new(&ev.text).small());
-    });
+fn tool_button(ui: &mut Ui, label: &str) -> egui::Response {
+    let btn = egui::Button::new(RichText::new(label).size(11.0).color(TEXT))
+        .fill(CARD_BG)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(6);
+    ui.add_sized(
+        egui::vec2(
+            if label.len() > 1 {
+                30.0 + label.len() as f32 * 5.5
+            } else {
+                28.0
+            },
+            26.0,
+        ),
+        btn,
+    )
 }
 
-fn provider_label(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::Gdrive => "Google Drive",
-        ProviderKind::Onedrive => "OneDrive / M365",
-        ProviderKind::S3 => "S3-compatible",
-        ProviderKind::Sftp => "SFTP",
-        ProviderKind::Smb => "SMB / Samba",
-        ProviderKind::Webdav => "WebDAV",
-        ProviderKind::Ftp => "FTP / FTPS",
-    }
+fn badge(ui: &mut Ui, text: &str, fill: Color32, fg: Color32, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same((size * 0.28) as u8), fill);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional((size * 0.46).max(8.0)),
+        fg,
+    );
 }
 
-fn mode_label(mode: SyncMode) -> &'static str {
-    match mode {
-        SyncMode::Bidirectional => "Bidirectional",
-        SyncMode::MirrorUpload => "Mirror upload",
-        SyncMode::MirrorDownload => "Mirror download",
-        SyncMode::OneWayArchive => "One-way archive",
-    }
+fn folder_icon(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        egui::Rect::from_min_size(rect.min + egui::vec2(2.0, 5.0), egui::vec2(14.0, 10.0)),
+        egui::CornerRadius::same(2),
+        AMBER,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(rect.min + egui::vec2(2.0, 3.0), egui::vec2(7.0, 5.0)),
+        egui::CornerRadius::same(1),
+        AMBER,
+    );
 }
 
-fn fmt_rate(bps: u64) -> String {
-    if bps >= 1_048_576 {
-        format!("{:.1} MiB/s", bps as f64 / 1_048_576.0)
-    } else if bps >= 1024 {
-        format!("{:.1} KiB/s", bps as f64 / 1024.0)
+fn file_icon(ui: &mut Ui, file: &FileEntry) {
+    if file.is_dir {
+        folder_icon(ui);
     } else {
-        format!("{bps} B/s")
+        badge(
+            ui,
+            file.file_type.letter(),
+            file.file_type.color(),
+            WHITE,
+            16.0,
+        );
     }
+}
+
+fn service_badge(ui: &mut Ui, service: Service, size: f32) {
+    badge(
+        ui,
+        service.letter(),
+        service.color(),
+        Color32::from_rgb(15, 23, 36),
+        size,
+    );
+}
+
+fn nav_item(ui: &mut Ui, selected: bool, icon: &str, label: &str) -> bool {
+    let fill = if selected {
+        ACCENT_DARK
+    } else {
+        Color32::TRANSPARENT
+    };
+    let inner = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            let w = ui.available_width();
+            ui.set_width(w);
+            ui.horizontal(|ui| {
+                badge(
+                    ui,
+                    icon,
+                    if selected {
+                        Color32::from_rgb(37, 99, 235)
+                    } else {
+                        Color32::from_rgb(30, 41, 59)
+                    },
+                    if selected { WHITE } else { MUTED },
+                    18.0,
+                );
+                ui.label(RichText::new(label).size(12.0).strong().color(if selected {
+                    WHITE
+                } else {
+                    TEXT
+                }));
+            });
+        });
+    let resp = inner.response.interact(Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn account_row(ui: &mut Ui, service: Service) {
+    ui.horizontal(|ui| {
+        service_badge(ui, service, 22.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(RichText::new(service.label()).size(11.0).color(TEXT));
+            ui.label(RichText::new(service.email()).size(9.0).color(MUTED));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new("●").size(9.0).color(GREEN));
+        });
+    });
+}
+
+fn cell(ui: &mut Ui, width: f32, text: RichText) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            ui.add(egui::Label::new(text).truncate());
+        },
+    );
+}
+
+fn detail_row(ui: &mut Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            egui::vec2(58.0, 16.0),
+            egui::Label::new(RichText::new(label).size(10.0).color(MUTED)),
+        );
+        ui.label(RichText::new(value).size(10.0).color(TEXT));
+    });
+}
+
+fn endpoint_cell(ui: &mut Ui, endpoint: Endpoint, width: f32) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            match endpoint {
+                Endpoint::Local => {
+                    badge(ui, "PC", ACCENT, WHITE, 16.0);
+                    ui.label(RichText::new("Local").size(10.0).color(TEXT));
+                }
+                Endpoint::Service(service) => {
+                    service_badge(ui, service, 16.0);
+                    ui.label(RichText::new(service.label()).size(10.0).color(TEXT));
+                }
+            }
+        },
+    );
+}
+
+fn thin_progress(ui: &mut Ui, fraction: f32, color: Color32, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 6.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(3),
+        Color32::from_rgb(30, 41, 59),
+    );
+    let fill_w =
+        (rect.width() * fraction.clamp(0.0, 1.0)).max(if fraction > 0.0 { 2.0 } else { 0.0 });
+    if fill_w > 0.0 {
+        let fill = egui::Rect::from_min_size(rect.min, egui::vec2(fill_w, rect.height()));
+        painter.rect_filled(fill, egui::CornerRadius::same(3), color);
+    }
+}
+
+fn paint_landscape(ui: &mut Ui) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 122.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+
+    let bands = 12;
+    for i in 0..bands {
+        let t = i as f32 / bands as f32;
+        let color = Color32::from_rgb(
+            (26.0 + 44.0 * t) as u8,
+            (68.0 + 66.0 * t) as u8,
+            (128.0 + 64.0 * t) as u8,
+        );
+        let y0 = rect.top() + rect.height() * t;
+        let band = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), y0),
+            egui::vec2(rect.width(), rect.height() / bands as f32 + 1.0),
+        );
+        painter.rect_filled(band, egui::CornerRadius::same(0), color);
+    }
+
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(rect.left(), rect.bottom() - 40.0),
+            egui::pos2(rect.left() + rect.width() * 0.24, rect.top() + 28.0),
+            egui::pos2(rect.left() + rect.width() * 0.50, rect.bottom() - 40.0),
+        ],
+        Color32::from_rgb(37, 68, 105),
+        Stroke::NONE,
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(rect.left() + rect.width() * 0.28, rect.bottom() - 40.0),
+            egui::pos2(rect.left() + rect.width() * 0.58, rect.top() + 46.0),
+            egui::pos2(rect.left() + rect.width() * 0.92, rect.bottom() - 40.0),
+        ],
+        Color32::from_rgb(27, 84, 88),
+        Stroke::NONE,
+    ));
+    painter.rect_filled(
+        egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 40.0), rect.max),
+        egui::CornerRadius::same(0),
+        Color32::from_rgb(22, 101, 121),
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 26.0), rect.max),
+        egui::CornerRadius::same(0),
+        Color32::from_rgb(18, 78, 98),
+    );
 }

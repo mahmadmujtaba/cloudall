@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `cloudall-gui` crate: an `egui`/`eframe` desktop dashboard demo with overview
-  statistics, folder-pair cards with simulated sync progress and throughput,
-  a Conflict Center with mock resolution actions, an activity log, and settings
-  controls.
+- `cloudall-gui` crate: an `egui`/`eframe` desktop demo following the design 2
+  prototype: top command/search bar, navigation with cloud accounts, dual-pane
+  file manager with selection, preview/details panel, transfer queue table, and
+  status bar.
 
 ### Changed
 

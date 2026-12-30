@@ -5,6 +5,10 @@
 # Packaging output
 /dist/
 
+# Local snapshots / snapshot outputs
+/snapshots/
+snapshots/
+
 # Editors / OS
 *.swp
 *.swo

@@ -11,5 +11,4 @@ name = "cloudall-gui"
 path = "src/main.rs"
 
 [dependencies]
-cloudall-core.workspace = true
 eframe = "0.38"
